@@ -1,0 +1,11 @@
+@tailwind base;
+@tailwind utilities;
+
+html, body, #root { height: 100%; }
+html, body {
+  margin: 0;
+  background: #000;
+  overscroll-behavior: none;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}

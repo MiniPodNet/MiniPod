@@ -1,0 +1,81 @@
+// Clips that couldn't be posted, kept on this device. Same place the web app has always kept them.
+// Each draft belongs to the account that recorded it: another account on this browser never sees,
+// plays or posts it.
+import { create } from 'zustand'
+import type { Recording } from '../core/recorder'
+import { load, save } from '../core/storage'
+import { accounts, useAuth } from './auth'
+
+export interface Draft { id: string; duration: number; title: string; description: string; tags: string[]; createdAt: number; language?: string
+  /** The account that recorded it. Drafts saved before this was kept have none, see `adopt`. */
+  owner?: string }
+const KEY = 'audio_drafts'
+
+export const useDrafts = create<{ drafts: Draft[] }>(() => ({ drafts: adopt(load<Draft[]>(KEY, [])) }))
+
+/** Older drafts don't say whose they are. With one account on this browser they're its own;
+ *  with several they stay hidden from everyone (and go with "Delete everything"), never handed to a guess. */
+function adopt(drafts: Draft[]): Draft[] {
+  const all = accounts()
+  if (all.length !== 1 || drafts.every(d => d.owner)) return drafts
+  const fixed = drafts.map(d => d.owner ? d : { ...d, owner: all[0].pubkey })
+  save(KEY, fixed)
+  return fixed
+}
+
+/** The drafts of the account in use. */
+export function useMyDrafts(): Draft[] {
+  const me = useAuth(s => s.pubkey)
+  const drafts = useDrafts(s => s.drafts)
+  return me ? drafts.filter(d => d.owner === me) : []
+}
+
+function db(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const r = indexedDB.open('AudioDraftsDB', 1)
+    r.onerror = () => reject(r.error)
+    r.onsuccess = () => resolve(r.result)
+    r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains('audioBlobs')) r.result.createObjectStore('audioBlobs') }
+  })
+}
+/** Runs one request and answers once its transaction is complete (so "saved" means saved), then closes the database. */
+async function store<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  const d = await db()
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const t = d.transaction('audioBlobs', mode)
+      const r = run(t.objectStore('audioBlobs'))
+      t.oncomplete = () => resolve(r.result)
+      t.onerror = t.onabort = () => reject(t.error ?? r.error)
+    })
+  } finally { d.close() }
+}
+
+const write = (drafts: Draft[]) => { save(KEY, drafts); useDrafts.setState({ drafts }) }
+const mine = (id: string) => { const me = useAuth.getState().pubkey; return !!me && useDrafts.getState().drafts.some(d => d.id === id && d.owner === me) }
+
+export async function saveDraft(recording: Recording, info: { title: string; tags: string[]; language?: string }) {
+  const owner = useAuth.getState().pubkey
+  if (!owner) throw new Error('Sign in to save drafts')
+  const id = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`
+  await store('readwrite', s => s.put(recording.blob, id))
+  write([{ id, duration: recording.duration, description: '', createdAt: Date.now(), ...info, owner }, ...useDrafts.getState().drafts])
+}
+/** The audio of one of your own drafts; nothing for anyone else's. */
+export const draftBlob = (id: string): Promise<Blob | undefined> =>
+  mine(id) ? store('readonly', s => s.get(id) as IDBRequest<Blob | undefined>).catch(() => undefined) : Promise.resolve(undefined)
+export async function deleteDraft(id: string) {
+  if (!mine(id)) return
+  await removeDraft(id)
+}
+async function removeDraft(id: string) {
+  await store('readwrite', s => s.delete(id)).catch(() => undefined)
+  write(useDrafts.getState().drafts.filter(d => d.id !== id))
+}
+/** One account's drafts, when it signs out and deletes its things. */
+export async function forgetDrafts(owner: string) { for (const d of useDrafts.getState().drafts) if (d.owner === owner) await removeDraft(d.id) }
+/** Every draft on this browser, whoever's. */
+export async function clearDrafts() {
+  for (const d of useDrafts.getState().drafts) await removeDraft(d.id)
+  await new Promise<void>(resolve => { const r = indexedDB.deleteDatabase('AudioDraftsDB'); r.onsuccess = r.onerror = r.onblocked = () => resolve() })
+}

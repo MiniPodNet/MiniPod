@@ -1,0 +1,7 @@
+# Zapstore listing for MiniPod (prepared, NOT published yet: a Zapstore listing is always public).
+# Publish with the zsp tool (https://zapstore.dev/docs/publish) from this folder, after a signed
+# arm64 release APK is built with the same key as the Play upload. Signing (SIGN_WITH) goes in a
+# private .env that only you can read; never commit it.
+release_source: ./app/build/outputs/apk/release/app-release.apk
+metadata_sources:
+  - playstore

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Debug and preview builds turn on developer extras, such as choosing the Ask server. -->
+    <bool name="minipod2_test_build">true</bool>
+    <string name="app_name">MiniPod Preview</string>
+</resources>

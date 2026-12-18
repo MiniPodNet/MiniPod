@@ -1,0 +1,623 @@
+package net.minipod.android.presentation.mp
+
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.google.gson.Gson
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import net.minipod.android.core.nostr.NostrKind
+import net.minipod.android.core.nostr.NostrName
+import net.minipod.android.core.nostr.PrivateSigner
+import net.minipod.android.core.nostr.nips.Nip17
+import net.minipod.android.core.nostr.nips.Nip19
+import net.minipod.android.core.nostr.nips.Rumor
+import net.minipod.android.core.services.MarmotService
+import net.minipod.android.core.services.PrivateMessageService
+import net.minipod.android.core.services.ProfileService
+import net.minipod.android.domain.models.UserProfile
+import java.io.File
+import java.util.UUID
+
+/**
+ * Private chats and groups (NIP-17), as the user sees them. Mirrors iOS PrivateChatStore.swift
+ * and PrivateGroups.swift. What stays on this phone only: who you accepted, what you saved, what
+ * you've heard, group changes waiting for the next note, and the "only people I follow" choice.
+ * Nothing here is published.
+ */
+class PrivateChatStore(
+    private val context: Context,
+    val service: PrivateMessageService,
+    private val profileService: ProfileService,
+    private val gson: Gson,
+    /** Marmot (White Noise) chats, behind the same screens. */
+    val marmot: MarmotService
+) {
+    data class Conversation(val peer: String, val messages: List<Nip17.Message>) { // newest first
+        val latest: Nip17.Message get() = messages[0]
+    }
+
+    data class LocalGroup(var name: String, var members: List<String>, var updatedAt: Long)
+
+    data class Group(
+        val id: String,
+        val name: String,
+        val members: Set<String>,          // the user included
+        val messages: List<Nip17.Message>, // newest first
+        val lines: List<Line>,
+        val creator: String
+    ) {
+        data class Line(val text: String, val createdAt: Long, val beforeMessageId: String)
+        val latest: Nip17.Message? get() = messages.firstOrNull()
+        val lastActivity: Long get() = latest?.createdAt ?: 0
+    }
+
+    var messages by mutableStateOf<List<Nip17.Message>>(emptyList()); private set
+    var hearts by mutableStateOf<Map<String, Set<String>>>(emptyMap()); private set
+    /** Zaps inside chats, by zap note id (so our own copy coming back isn't counted twice). */
+    var chatZaps by mutableStateOf<Map<String, Nip17.ChatZap>>(emptyMap()); private set
+    var profiles by mutableStateOf<Map<String, UserProfile>>(emptyMap()); private set
+    var isLoading by mutableStateOf(false); private set
+    /** The inbox was read at least once, so an empty list really means no chats. */
+    var hasChecked by mutableStateOf(false); private set
+    /** No relay answered the last check. */
+    var couldNotCheck by mutableStateOf(false); private set
+    /** Someone asked for a check (a tapped alert) while one was still running. */
+    private var refreshAgain = false
+    var accepted by mutableStateOf<Set<String>>(emptySet()); private set
+    var saved by mutableStateOf<Set<String>>(emptySet()); private set
+    var heard by mutableStateOf<Set<String>>(emptySet()); private set
+    private var onlyFollowState by mutableStateOf(false)
+    var onlyPeopleIFollow: Boolean
+        get() = onlyFollowState
+        set(value) { onlyFollowState = value; persist() }
+    var localGroups by mutableStateOf<Map<String, LocalGroup>>(emptyMap()); private set
+    var acceptedGroups by mutableStateOf<Set<String>>(emptySet()); private set
+    var leftGroups by mutableStateOf<Set<String>>(emptySet()); private set
+    var mutedGroups by mutableStateOf<Set<String>>(emptySet()); private set
+    /** Private chats muted on this phone: no unheard count, and no alert. */
+    var mutedPeers by mutableStateOf<Set<String>>(emptySet()); private set
+
+    /**
+     * People whose Friends clips play in Follow: those you follow or chose as friends. A clip from
+     * anyone else waits in Requests like any other note.
+     */
+    var friendsAndFollows by mutableStateOf<Set<String>>(emptySet())
+    /** People the user blocked: their invites to private chats are turned down. */
+    var blockedPeople: Set<String> = emptySet()
+
+    var myPubkey = ""; private set
+    /** MiniPod groups that went out as Marmot groups: Marmot group id -> MiniPod group id. */
+    private var marmotGroups by mutableStateOf<Map<String, String>>(emptyMap())
+    /** The account Marmot was last started for. */
+    private var marmotFor = ""
+    private val marmotScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
+    /** Our own hearts on Marmot notes: note id -> the reaction's id, so it can be taken back. */
+    private var myMarmotHearts = emptyMap<String, String>()
+    private var lastFetch: Long? = null
+    private var lastRefresh = 0L
+    private val now get() = System.currentTimeMillis() / 1000L
+    private val prefs = context.getSharedPreferences("minipod.private", Context.MODE_PRIVATE)
+
+    fun configure(pubkey: String) {
+        if (pubkey == myPubkey) return
+        myPubkey = pubkey
+        messages = emptyList(); hearts = emptyMap(); chatZaps = emptyMap(); lastFetch = null; lastRefresh = 0L
+        hasChecked = false; couldNotCheck = false; myMarmotHearts = emptyMap(); marmotFor = ""
+        load()
+    }
+
+    // ── Chats ──
+
+    fun conversations(blocked: Set<String>): List<Conversation> =
+        messages.filter { !isFriendsClip(it) && it.participants.size == 2 && it.groupId == null && myPubkey in it.participants }
+            .groupBy { m -> m.participants.firstOrNull { it != myPubkey } ?: "" }
+            .filter { (peer, _) -> peer.isNotEmpty() && peer !in blocked }
+            .map { (peer, list) -> Conversation(peer, list.sortedByDescending { it.createdAt }) }
+            .sortedByDescending { it.latest.createdAt }
+
+    fun isRequest(c: Conversation, follows: Set<String>) =
+        c.peer !in follows && c.peer !in friendsAndFollows && c.peer !in accepted && c.messages.none { it.sender == myPubkey }
+
+    fun chats(follows: Set<String>, blocked: Set<String>) = conversations(blocked).filter { !isRequest(it, follows) }
+
+    fun requests(follows: Set<String>, blocked: Set<String>) =
+        if (onlyPeopleIFollow) emptyList() else conversations(blocked).filter { isRequest(it, follows) }
+
+    fun conversation(peer: String): Conversation? {
+        val found = messages.filter { it.participants == setOf(myPubkey, peer) && it.groupId == null && !isFriendsClip(it) }.sortedByDescending { it.createdAt }
+        return if (found.isEmpty()) null else Conversation(peer, found)
+    }
+
+    fun isUnheard(m: Nip17.Message) = m.sender != myPubkey && m.id !in heard
+
+    fun unheardCount(follows: Set<String>, blocked: Set<String>) =
+        chats(follows, blocked).filter { it.peer !in mutedPeers }.sumOf { c -> c.messages.count(::isUnheard) }
+
+    fun toggleMute(peer: String) { mutedPeers = if (peer in mutedPeers) mutedPeers - peer else mutedPeers + peer; persist() }
+
+    fun name(pubkey: String): String {
+        if (pubkey == myPubkey) return "You"
+        // Someone with no profile name: a plain label, with the key's last 4 characters so two
+        // unknown people can still be told apart.
+        return profiles[pubkey]?.displayName?.trim()?.ifEmpty { null }
+            ?: profiles[pubkey]?.name?.trim()?.ifEmpty { null }
+            ?: ("New person …" + NostrName.shortNpub(pubkey).takeLast(4))
+    }
+
+    fun firstName(pubkey: String) = if (pubkey == myPubkey) "You" else name(pubkey).let { if (it.startsWith("New person …")) it else it.split(" ").first() }
+
+    fun avatar(pubkey: String): String? = profiles[pubkey]?.picture?.takeIf { it.isNotBlank() }
+
+    // ── Clips for Friends ──
+
+    /** A clip that belongs in Follow rather than in a chat. */
+    fun isFriendsClip(m: Nip17.Message) =
+        m.clipId != null && m.isVoiceNote && (m.sender == myPubkey || m.sender in friendsAndFollows || m.sender in accepted)
+
+    /**
+     * Clips friends shared with you, and your own, newest first. One per clip: sending again after
+     * a missed friend leaves a second copy of your own.
+     */
+    fun friendsClips(blocked: Set<String>): List<Nip17.Message> =
+        messages.filter { isFriendsClip(it) && it.sender !in blocked }
+            .sortedWith(compareByDescending<Nip17.Message> { it.createdAt }.thenByDescending { it.friendCount ?: 0 })
+            .distinctBy { it.sender + (it.clipId ?: it.id) }
+
+    /** The title of the Friends clip a note answers, when that clip is known here. */
+    fun clipTitle(m: Nip17.Message): String? {
+        val about = m.aboutClip ?: return null
+        val peer = m.participants.firstOrNull { it != myPubkey }
+        val clip = messages.firstOrNull { it.clipId == about && (it.sender == myPubkey || it.sender == peer) }
+        return if (clip == null) "a clip for friends" else clip.title ?: "Voice note"
+    }
+
+    suspend fun sendToFriends(clip: PrivateMessageService.FriendsClip, file: File, signer: PrivateSigner, progress: (Int) -> Unit) {
+        if (signer.publicKeyHex != myPubkey) throw PrivateMessageService.SendError.UploadFailed
+        val message = service.sendToFriends(clip, { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { file.readBytes() } }, signer, progress)
+        if (signer.publicKeyHex != myPubkey) return
+        runCatching { file.copyTo(localFile(message.id), overwrite = true) }
+        messages = listOf(message) + messages
+        heard = heard + message.id
+        persist()
+    }
+
+    // ── Groups ──
+
+    private fun groupKey(m: Nip17.Message) = m.groupId ?: ("room:" + m.roomKey)
+
+    fun allGroups(blocked: Set<String>): List<Group> {
+        val groupMessages = messages.filter { (it.participants.size > 2 || it.groupId != null) && myPubkey in it.participants }
+        val byKey = groupMessages.groupBy(::groupKey).toMutableMap()
+        for (key in localGroups.keys) if (key !in byKey) byKey[key] = emptyList()
+
+        return byKey.mapNotNull { (key, notes) ->
+            if (key in leftGroups) return@mapNotNull null
+            val oldestFirst = notes.sortedBy { it.createdAt }
+            val local = localGroups[key]
+            val latest = oldestFirst.lastOrNull()
+            oldestFirst.firstOrNull()?.sender?.let { if (it in blocked) return@mapNotNull null }
+
+            val members: Set<String> = if (local != null && local.updatedAt >= (latest?.createdAt ?: 0)) (local.members + myPubkey).toSet()
+                else latest?.participants ?: setOf(myPubkey)
+            val lastSubject = oldestFirst.lastOrNull { !it.subject.isNullOrEmpty() }
+            val name = when {
+                local != null && local.updatedAt >= (lastSubject?.createdAt ?: 0) -> local.name
+                lastSubject?.subject != null -> lastSubject.subject
+                else -> (members - myPubkey).map { firstName(it) }.sorted().take(3).joinToString(", ")
+            }
+            val lines = mutableListOf<Group.Line>()
+            oldestFirst.zipWithNext().forEach { (previous, note) ->
+                val added = note.participants - previous.participants
+                val removed = previous.participants - note.participants
+                val who = if (note.sender == myPubkey) "You" else firstName(note.sender)
+                when {
+                    note.sharedNotes != null -> {
+                        // A notice: it shows only as this line, above the next note.
+                        val to = if (added.isEmpty()) "" else if (myPubkey in added) " you" else " " + names(added)
+                        val text = if (added.isEmpty()) "$who shared earlier notes" else "$who added$to and shared earlier notes"
+                        val next = oldestFirst.firstOrNull { it.createdAt >= note.createdAt && it.sharedNotes == null && it.id != note.id }
+                        lines += Group.Line(text, note.createdAt, next?.id ?: "end")
+                    }
+                    previous.sharedNotes != null -> {}   // the notice already said who was added
+                    added.isNotEmpty() -> lines += Group.Line("$who added ${names(added)}", note.createdAt, note.id)
+                }
+                if (removed.isNotEmpty()) lines += Group.Line("${names(removed)} left", note.createdAt, note.id)
+            }
+            Group(key, name, members, oldestFirst.reversed().filter { it.sharedNotes == null }, lines, oldestFirst.firstOrNull()?.sender ?: myPubkey)
+        }.sortedByDescending { maxOf(it.lastActivity, localGroups[it.id]?.updatedAt ?: 0) }
+    }
+
+    private fun names(people: Set<String>): String {
+        val list = people.map(::firstName).sorted()
+        return if (list.size <= 2) list.joinToString(" and ") else "${list[0]}, ${list[1]} and ${list.size - 2} more"
+    }
+
+    /** Someone you don't follow added you, and you haven't joined, written or made it yourself. */
+    fun isGroupInvite(g: Group, follows: Set<String>) =
+        g.id !in acceptedGroups && localGroups[g.id] == null && g.messages.none { it.sender == myPubkey } && g.creator !in follows
+
+    fun groups(follows: Set<String>, blocked: Set<String>) = allGroups(blocked).filter { !isGroupInvite(it, follows) }
+    fun groupInvites(follows: Set<String>, blocked: Set<String>) =
+        if (onlyPeopleIFollow) emptyList() else allGroups(blocked).filter { isGroupInvite(it, follows) }
+    fun group(id: String, blocked: Set<String>) = allGroups(blocked).firstOrNull { it.id == id }
+    fun groupUnheard(follows: Set<String>, blocked: Set<String>) =
+        groups(follows, blocked).filter { it.id !in mutedGroups }.sumOf { g -> g.messages.count(::isUnheard) }
+
+    fun createGroup(name: String, members: List<String>): String {
+        val id = UUID.randomUUID().toString().lowercase()
+        localGroups = localGroups + (id to LocalGroup(name, (members.toSet() - myPubkey).toList(), now))
+        persist()
+        return id
+    }
+
+    fun addMembers(people: List<String>, g: Group) {
+        val all = (g.members + people) - myPubkey
+        if (all.size + 1 > Nip17.MAX_PARTICIPANTS) return
+        marmotGroupOf(g.id)?.let { hex ->
+            // Marmot adds them at once (with an invite); the list updates when they're in.
+            marmotScope.launch { marmot.invite(hex, people.filter { it !in g.members }); syncMarmot() }
+            return
+        }
+        val local = localGroups[g.id] ?: LocalGroup(g.name, emptyList(), 0)
+        localGroups = localGroups + (g.id to local.copy(members = all.toList(), updatedAt = now))
+        persist()
+    }
+
+    /** Re-sends earlier notes to people just added. [last] null means all of them. Returns how many. */
+    suspend fun shareEarlierNotes(groupId: String, people: List<String>, last: Int?, signer: PrivateSigner, blocked: Set<String>): Int {
+        if (groupId.startsWith("room:")) return 0
+        // Marmot groups don't pass history on: new people hear what's sent from now on.
+        if (marmotGroupOf(groupId) != null) return 0
+        val g = group(groupId, blocked) ?: return 0
+        val voice = g.messages.filter { it.isVoiceNote && it.speaker !in people }   // newest first
+        val notes = (if (last != null) voice.take(last) else voice).reversed()
+        if (notes.isEmpty()) return 0
+        val notice = service.shareEarlierNotes(notes, people, g.members.toList(), groupId, g.name, signer)
+        if (signer.publicKeyHex != myPubkey) return 0
+        messages = listOf(notice) + messages
+        persist()
+        return notice.sharedNotes ?: 0
+    }
+
+    fun rename(g: Group, name: String) {
+        localGroups = localGroups + (g.id to LocalGroup(name, (g.members - myPubkey).toList(), now))
+        persist()
+    }
+
+    /** NIP-17 has no way to leave a room, so leaving hides the group here and ignores its notes. */
+    fun leave(g: Group) {
+        marmotGroupOf(g.id)?.let { hex -> marmotScope.launch { marmot.leave(hex) } }
+        leftGroups = leftGroups + g.id; localGroups = localGroups - g.id; persist()
+    }
+    fun joinGroup(g: Group) {
+        acceptedGroups = acceptedGroups + g.id
+        persist()
+        if (marmotGroupOf(g.id) != null) marmotScope.launch { syncMarmot() }
+    }
+    fun toggleMute(g: Group) { mutedGroups = if (g.id in mutedGroups) mutedGroups - g.id else mutedGroups + g.id; persist() }
+
+    /** Notes from other apps have no MiniPod id; the first MiniPod note keeps their room so it stays one chat. */
+    suspend fun sendGroupNote(file: File, duration: Int, g: Group, replyTo: String?, signer: PrivateSigner) {
+        val recipients = (g.members - myPubkey).sorted()
+        // A Marmot group, or a new MiniPod group whose people all have Marmot: sent as Marmot.
+        val existing = marmotGroupOf(g.id)
+        val asNewMarmot = existing == null && g.messages.isEmpty() && !g.id.startsWith("room:") && marmotReady &&
+            marmot.everyoneHasJoinKey(recipients)
+        if (existing != null || asNewMarmot) {
+            sendByMarmot(file, duration) {
+                existing ?: marmot.createGroup(g.name, recipients).also { hex ->
+                    marmotGroups = marmotGroups + (hex to g.id)
+                    persist()
+                }
+            }
+            acceptedGroups = acceptedGroups + g.id
+            persist()
+            return
+        }
+        val groupId = if (g.id.startsWith("room:")) null else g.id
+        sendVoiceNote(file, duration, recipients, g.name, groupId, replyTo, signer = signer)
+        acceptedGroups = acceptedGroups + g.id
+        persist()
+    }
+
+    // ── Marmot ──
+
+    /** Starts Marmot for this account in the background; its chats join the list when ready. */
+    private fun startMarmot(signer: PrivateSigner) {
+        val me = signer.publicKeyHex
+        if (me != myPubkey || marmotFor == me) return
+        marmotFor = me
+        marmotScope.launch {
+            try {
+                val inbox = runCatching { service.ensureOwnInbox(signer) }.getOrDefault(PrivateMessageService.DEFAULT_INBOX_RELAYS)
+                marmot.connect(signer, inbox)
+                marmot.onChange = { marmotScope.launch { syncMarmot() } }
+                syncMarmot()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                android.util.Log.w("MiniPodMarmot", "couldn't start: $e")
+                if (marmotFor == me) marmotFor = ""   // tried again at the next check
+            }
+        }
+    }
+
+    private val marmotReady get() = marmot.isReady && marmot.accountHex == myPubkey
+
+    /** Puts Marmot's chats into [messages], next to the NIP-17 ones. */
+    suspend fun syncMarmot() {
+        val me = myPubkey
+        if (!marmotReady) return
+        val chats = marmot.chats(blockedPeople, friendsAndFollows + accepted, acceptedGroups.mapNotNull(::marmotGroupOf).toSet())
+        if (myPubkey != me) return
+        val notes = chats.flatMap { c ->
+            val local = marmotGroups[c.groupIdHex]
+            c.messages.map { if (local != null && it.groupId != null) it.copy(groupId = local) else it }
+        }
+        messages = (messages.filter { it.via != Nip17.Transport.MARMOT } + notes).sortedByDescending { it.createdAt }
+        // Hearts: the latest reaction of each person on each note counts; "-" takes it back.
+        val newHearts = mutableMapOf<String, Set<String>>()
+        val mine = mutableMapOf<String, String>()
+        for (r in chats.flatMap { it.reactions }) {
+            val set = newHearts[r.target].orEmpty()
+            newHearts[r.target] = if (r.content == "-") set - r.sender else set + r.sender
+            if (r.sender == me) { if (r.content == "-") mine.remove(r.target) else mine[r.target] = r.id }
+        }
+        myMarmotHearts = mine
+        val marmotIds = notes.map { it.id }.toSet()
+        hearts = hearts.filterKeys { it !in marmotIds } + newHearts.filterKeys { it in marmotIds }
+        loadProfiles(notes.flatMap { it.participants }.distinct())
+    }
+
+    /** The Marmot group behind a group id, when it is one. */
+    private fun marmotGroupOf(groupId: String): String? =
+        if (groupId.startsWith(MarmotService.GROUP_PREFIX)) groupId.removePrefix(MarmotService.GROUP_PREFIX)
+        else marmotGroups.entries.firstOrNull { it.value == groupId }?.key
+
+    /**
+     * Whether a note to [peer] goes by Marmot: when a Marmot chat with them is open already, or
+     * they publish a Marmot join key (so White Noise people get it). Otherwise NIP-17, as before.
+     */
+    private suspend fun goesByMarmot(peer: String): Boolean =
+        marmotReady && (marmot.directChat(peer) != null || runCatching { marmot.hasJoinKey(peer) }.getOrDefault(false))
+
+    private suspend fun sendByMarmot(file: File, duration: Int, groupIdHex: suspend () -> String) {
+        val audio = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { file.readBytes() }
+        val id = marmot.sendVoiceNote(groupIdHex(), audio, "audio/mp4", duration)
+        if (id != null) {
+            runCatching { file.copyTo(localFile(id), overwrite = true) }
+            heard = heard + id
+            persist()
+        }
+        syncMarmot()
+    }
+
+    // ── Loading ──
+
+    /** Checks the inbox; a check that ran moments ago is skipped unless [force]. */
+    suspend fun refresh(signer: PrivateSigner, force: Boolean = false) {
+        startMarmot(signer)
+        if (isLoading) { if (force) refreshAgain = true; return }
+        if (!force && System.currentTimeMillis() - lastRefresh < 20_000) return
+        isLoading = true
+        try {
+            do {
+                refreshAgain = false
+                lastRefresh = System.currentTimeMillis()
+                checkInbox(signer)
+            } while (refreshAgain && signer.publicKeyHex == myPubkey)
+        } finally {
+            isLoading = false
+        }
+    }
+
+    private suspend fun checkInbox(signer: PrivateSigner) = coroutineScope {
+        val since = lastFetch
+        val started = now
+        val fetching = async {
+            service.fetchRumors(since, signer) { rumors ->
+                if (signer.publicKeyHex == myPubkey) {
+                    add(rumors)
+                    launch { loadProfiles(messages.flatMap { it.participants }.distinct()) }
+                }
+            }
+        }
+        val old = async { if (since == null) service.fetchAllLegacyMessages(signer) else emptyList() }
+        val found = fetching.await()
+        val legacy = old.await()
+        // Another account took over while waiting: these notes aren't for it.
+        if (signer.publicKeyHex != myPubkey) { lastRefresh = 0L; return@coroutineScope }
+        // No relay answered: ask for the same period next time, or a note sent meanwhile is missed.
+        if (found != null) { lastFetch = started; hasChecked = true }
+        couldNotCheck = found == null
+        // Hearts can be added and taken back, so the whole answer is applied again in order.
+        add(found.orEmpty(), legacy)
+        loadProfiles(messages.flatMap { it.participants }.distinct())
+    }
+
+    private fun add(unsorted: List<Rumor>, legacy: List<Nip17.Message> = emptyList()) {
+        val rumors = unsorted.sortedBy { it.created_at }
+        val byId = messages.associateBy { it.id }.toMutableMap()
+        for (m in rumors.mapNotNull { Nip17.parse(it) } + legacy) byId[m.id] = m
+        messages = byId.values.sortedByDescending { it.createdAt }
+
+        val newHearts = hearts.toMutableMap()
+        for (rumor in rumors.filter { it.kind == NostrKind.REACTION }) {
+            val target = rumor.value(Nip17.ABOUT_CLIP_TAG) ?: rumor.tags.lastOrNull { it.size > 1 && it[0] == "e" }?.get(1) ?: continue
+            val set = newHearts[target].orEmpty()
+            newHearts[target] = if (rumor.content == "-") set - rumor.pubkey else set + rumor.pubkey
+        }
+        hearts = newHearts
+        chatZaps = chatZaps + rumors.mapNotNull { Nip17.parseZap(it) }.associateBy { it.id }
+    }
+
+    suspend fun loadProfiles(pubkeys: List<String>) {
+        val missing = pubkeys.filter { it != myPubkey && it !in profiles }
+        if (missing.isEmpty()) return
+        val cached = profileService.cachedProfiles(missing)
+        if (cached.isNotEmpty()) profiles = profiles + cached
+        val found = runCatching { profileService.fetchProfiles(missing) }.getOrDefault(emptyMap())
+        if (found.isNotEmpty()) profiles = profiles + found
+    }
+
+    /** People to message who aren't followed: a pasted npub (or hex key), or a name search. */
+    suspend fun searchPeople(raw: String): List<String> {
+        var q = raw.trim()
+        if (q.lowercase().startsWith("nostr:")) q = q.drop(6)
+        if (q.lowercase().startsWith("npub1")) {
+            val hex = runCatching { Nip19.decode(q).let { (hrp, data) -> if (hrp == "npub") Nip19.bytesToHex(data) else null } }.getOrNull()
+            if (hex != null) { loadProfiles(listOf(hex)); return listOf(hex) }
+        }
+        if (q.length == 64 && q.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) {
+            loadProfiles(listOf(q.lowercase())); return listOf(q.lowercase())
+        }
+        if (q.length < 2) return emptyList()
+        val found = runCatching { profileService.searchProfiles(q, 12) }.getOrDefault(emptyList())
+        profiles = profiles + found.associateBy { it.pubkeyHex }
+        return found.map { it.pubkeyHex }.filter { it != myPubkey }
+    }
+
+    // ── Sending ──
+
+    suspend fun sendVoiceNote(file: File, duration: Int, recipients: List<String>, subject: String? = null,
+                              groupId: String? = null, replyTo: String? = null, aboutClip: String? = null, signer: PrivateSigner) {
+        val peer = recipients.distinct().singleOrNull { it != myPubkey }
+        if (groupId == null && aboutClip == null && peer != null && recipients.distinct().size == 1 && goesByMarmot(peer)) {
+            sendByMarmot(file, duration) { marmot.startDirect(peer) }
+            return
+        }
+        val audio = file.readBytes()
+        val message = service.sendVoiceNote(audio, "audio/mp4", duration, recipients, subject, groupId, replyTo, aboutClip, signer)
+        // Our own note plays straight from the recording; no need to download it again.
+        runCatching { file.copyTo(localFile(message.id), overwrite = true) }
+        messages = listOf(message) + messages
+        heard = heard + message.id
+        persist()
+    }
+
+    suspend fun toggleHeart(m: Nip17.Message, signer: PrivateSigner): Boolean {
+        val wasOn = hasHeart(m)
+        fun set(on: Boolean) { hearts = hearts + (m.reactionKey to (hearts[m.reactionKey].orEmpty().let { if (on) it + myPubkey else it - myPubkey })) }
+        set(!wasOn)
+        val ok = if (m.via == Nip17.Transport.MARMOT) {
+            val reaction = myMarmotHearts[m.id]
+            if (wasOn && reaction != null) marmot.unreact(reaction, m.id) else if (wasOn) true else marmot.react(m.id, "❤️")
+        } else runCatching { service.sendReaction(m, if (wasOn) "-" else "❤️", signer) }.getOrDefault(false)
+        if (!ok) set(wasOn)
+        return ok
+    }
+
+    fun hasHeart(m: Nip17.Message) = hearts[m.reactionKey]?.contains(myPubkey) ?: false
+
+    // ── Zaps ──
+
+    fun zapSats(m: Nip17.Message): Long = chatZaps.values.filter { it.target == m.reactionKey }.sumOf { it.sats }
+    fun hasZapped(m: Nip17.Message) = chatZaps.values.any { it.target == m.reactionKey && it.sender == myPubkey }
+
+    /** The Lightning address of the person who sent the note, from their public profile. */
+    fun lightningAddress(pubkey: String): String? = profiles[pubkey]?.lud16?.trim()?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Pays the note's sender (via [pay], which returns the paid invoice), then tells the room.
+     * Returns false when it was paid but the chat couldn't be told.
+     */
+    suspend fun zap(m: Nip17.Message, sats: Long, signer: PrivateSigner, pay: suspend (address: String, sats: Long) -> String): Boolean {
+        val address = lightningAddress(m.sender) ?: throw IllegalStateException("They haven't set up a lightning address")
+        val invoice = pay(address, sats)
+        val sent = runCatching { service.sendZapNote(m, sats, invoice, signer) }.getOrNull()
+        val zap = sent?.let { Nip17.parseZap(it) }
+            ?: Nip17.parseZap(net.minipod.android.core.nostr.nips.Rumor(myPubkey, Nip17.CHAT_MESSAGE_KIND,
+                listOf(listOf("e", m.reactionKey), listOf(Nip17.ZAP_TAG, sats.toString()), listOf("bolt11", invoice)), ""))
+        if (zap != null) chatZaps = chatZaps + (zap.id to zap)
+        return sent != null
+    }
+
+    fun accept(peer: String) {
+        accepted = accepted + peer
+        persist()
+        marmotScope.launch { syncMarmot() }   // joins their chat now, if it was an invite
+    }
+    fun toggleSaved(m: Nip17.Message) { saved = if (m.id in saved) saved - m.id else saved + m.id; persist() }
+    fun markHeard(m: Nip17.Message) { if (m.id !in heard) { heard = heard + m.id; persist() } }
+
+    // ── Voice note files ──
+
+    /** The decrypted note on this phone, downloaded first only when the user plays it. */
+    suspend fun audioFile(m: Nip17.Message): File {
+        val f = localFile(m.id)
+        if (f.exists()) return f
+        if (m.via == Nip17.Transport.MARMOT) {
+            val data = marmot.download(m.id)
+            f.parentFile?.mkdirs()
+            f.writeBytes(data)
+            return f
+        }
+        val ref = m.file ?: throw Nip17.FileError("The voice note's key is missing or broken")
+        val data = service.loadVoiceNote(ref)
+        // A phone short of space may have removed the folder while the note downloaded.
+        f.parentFile?.mkdirs()
+        f.writeBytes(data)
+        return f
+    }
+
+    fun localFile(id: String): File = File(File(context.cacheDir, "PrivateNotes").apply { mkdirs() }, "$id.m4a")
+
+    // ── Persistence (per account, on this phone) ──
+
+    private val storageKey get() = "minipod.private." + myPubkey.take(16)
+
+    private data class Stored(
+        val accepted: List<String> = emptyList(), val saved: List<String> = emptyList(), val heard: List<String> = emptyList(),
+        val onlyFollow: Boolean = false, val acceptedGroups: List<String> = emptyList(), val leftGroups: List<String> = emptyList(),
+        val mutedGroups: List<String> = emptyList(), val localGroups: Map<String, LocalGroup> = emptyMap(),
+        val mutedPeers: List<String> = emptyList(),
+        val marmotGroups: Map<String, String> = emptyMap()
+    )
+
+    private fun load() {
+        val s = prefs.getString(storageKey, null)?.let { runCatching { gson.fromJson(it, Stored::class.java) }.getOrNull() } ?: Stored()
+        accepted = s.accepted.orEmpty().toSet(); saved = s.saved.orEmpty().toSet(); heard = s.heard.orEmpty().toSet()
+        onlyFollowState = s.onlyFollow
+        acceptedGroups = s.acceptedGroups.orEmpty().toSet(); leftGroups = s.leftGroups.orEmpty().toSet(); mutedGroups = s.mutedGroups.orEmpty().toSet()
+        localGroups = s.localGroups.orEmpty()
+        mutedPeers = s.mutedPeers.orEmpty().toSet()
+        marmotGroups = s.marmotGroups.orEmpty()
+    }
+
+    /** Every account's chats and the decrypted notes, when everything on this phone is deleted. */
+    suspend fun forgetAll() {
+        myPubkey = ""
+        messages = emptyList(); hearts = emptyMap(); chatZaps = emptyMap(); profiles = emptyMap(); lastFetch = null; lastRefresh = 0L
+        hasChecked = false; couldNotCheck = false
+        prefs.edit().clear().apply()
+        marmotFor = ""
+        load()
+        File(context.cacheDir, "PrivateNotes").deleteRecursively()
+        marmot.forgetAll()
+    }
+
+    /** One account's chats and the decrypted notes, after it signed out. False when some couldn't be deleted. */
+    suspend fun forget(pubkey: String): Boolean {
+        if (myPubkey == pubkey) configure("")
+        prefs.edit().remove("minipod.private." + pubkey.take(16)).apply()
+        File(context.cacheDir, "PrivateNotes").deleteRecursively()
+        return marmot.forget(pubkey)
+    }
+
+    fun persist() {
+        if (myPubkey.isEmpty()) return
+        val s = Stored(accepted.toList(), saved.toList(), heard.toList().takeLast(2000), onlyFollowState,
+            acceptedGroups.toList(), leftGroups.toList(), mutedGroups.toList(), localGroups, mutedPeers.toList(), marmotGroups)
+        prefs.edit().putString(storageKey, gson.toJson(s)).apply()
+    }
+}
+
+/** "Voice note · 0:24", or the text itself. */
+val Nip17.Message.summary: String
+    get() = text ?: file?.durationSeconds?.let { "Voice note · ${it / 60}:%02d".format(it % 60) } ?: if (isVoiceNote) "Voice note" else "File"
+
+val Nip17.Message.age: String get() = mpAge(createdAt)
+

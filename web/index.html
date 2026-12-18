@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en" style="background:#000">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- Content Security Policy: keep strict; adjust if needed for dev. It stays above everything
+         else, because it only covers what comes after it. server/server.mjs also sends it as a
+         header, and adds frame-ancestors there (ignored in meta). -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https: http: wss: ws:; img-src 'self' data: blob: https:; media-src 'self' blob: data: https: http:; style-src 'self' 'unsafe-inline'; font-src 'self' https: data:; script-src 'self'; form-action 'self'; object-src 'none'; base-uri 'self';" />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <!-- No maximum-scale/user-scalable: pinch zoom must stay available (WCAG 1.4.4) -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#000000" />
+    <meta name="description" content="Short voice clips from people, not algorithms. Listen hands-free, reply with your voice, and keep your own account." />
+    <!-- Default social previews. The markers matter: on /clip/* the Cloud Run
+         server (server/server.mjs) swaps this whole block for per-clip tags. -->
+    <!-- og:defaults:start -->
+    <meta property="og:site_name" content="MiniPod" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="MiniPod" />
+    <meta property="og:description" content="Short voice clips from people, not algorithms." />
+    <meta property="og:image" content="https://minipod.net/pwa-512x512.png" />
+    <meta name="twitter:card" content="summary" />
+    <!-- og:defaults:end -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <!-- Enable background audio playback for PWA -->
+    <meta name="apple-mobile-web-app-title" content="MiniPod" />
+    <!-- Restrict powerful features to this origin -->
+    <meta http-equiv="Permissions-Policy" content="geolocation=(), camera=(), microphone=(self), fullscreen=(self), payment=()" />
+    <!-- Minimize referrer leakage -->
+    <meta name="referrer" content="no-referrer" />
+    <title>MiniPod</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="Theme.MiniPod" parent="android:Theme.Material.NoActionBar">
+        <!-- Solid dark backdrop. The Compose composables draw the actual gradient on top;
+             this stops the system's white default from leaking through behind the
+             transparent status bar / nav bar (the user was seeing the Pixel clock & battery
+             on a white/light background under their gradient). -->
+        <item name="android:windowBackground">@color/app_bg_dark</item>
+        <!-- enableEdgeToEdge() in MainActivity expects these to be transparent so it can
+             paint under them. -->
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+</resources>

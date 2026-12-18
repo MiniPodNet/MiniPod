@@ -1,0 +1,19 @@
+{
+  "name": "minipod-talk-bridge",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Local test bridge: MiniPod's Talk tab <-> Gemini Live. Keeps the Gemini API key off the phone.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@noble/curves": "^1.9.7",
+    "@noble/hashes": "^1.8.0",
+    "ws": "^8.18.0"
+  }
+}

@@ -1,0 +1,41 @@
+name: iOS Build
+
+on:
+  push:
+    branches:
+      - main
+      - feature/**
+      - chore/**
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-build.yml'
+  pull_request:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-build.yml'
+
+jobs:
+  build:
+    runs-on: macos-15
+    env:
+      # The app uses iOS 26's glassEffect API. macos-15 otherwise defaults to Xcode 16.4.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    defaults:
+      run:
+        working-directory: ios
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Get MarmotKit (Marmot chats, real iPhones only)
+        run: ./scripts/fetch-marmotkit.sh
+
+      - name: Build MiniPod
+        run: |
+          xcodebuild \
+            -project MiniPod.xcodeproj \
+            -scheme MiniPod \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build

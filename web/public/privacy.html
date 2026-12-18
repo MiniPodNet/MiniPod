@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Privacy Policy – MiniPod</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #080d16;
+      color: #e8e8f0;
+      min-height: 100vh;
+      padding: 48px 24px;
+    }
+    .container {
+      max-width: 680px;
+      margin: 0 auto;
+    }
+    .logo {
+      font-size: 22px;
+      font-weight: 700;
+      color: #fff;
+      text-decoration: none;
+      display: inline-block;
+      margin-bottom: 40px;
+      letter-spacing: -0.3px;
+    }
+    h1 {
+      font-size: 32px;
+      font-weight: 700;
+      color: #fff;
+      margin-bottom: 8px;
+    }
+    .updated {
+      font-size: 14px;
+      color: #7a7a9a;
+      margin-bottom: 40px;
+    }
+    h2 {
+      font-size: 18px;
+      font-weight: 600;
+      color: #fff;
+      margin-top: 36px;
+      margin-bottom: 10px;
+    }
+    p {
+      font-size: 16px;
+      line-height: 1.7;
+      color: #b8b8d0;
+      margin-bottom: 16px;
+    }
+    ul {
+      padding-left: 20px;
+      margin-bottom: 16px;
+    }
+    li {
+      font-size: 16px;
+      line-height: 1.7;
+      color: #b8b8d0;
+      margin-bottom: 6px;
+    }
+    a {
+      color: #8b6fff;
+      text-decoration: none;
+    }
+    a:hover { text-decoration: underline; }
+    .divider {
+      border: none;
+      border-top: 1px solid #1e2438;
+      margin: 40px 0;
+    }
+    .footer {
+      font-size: 14px;
+      color: #7a7a9a;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <a class="logo" href="/">🎙 MiniPod</a>
+
+    <h1>Privacy Policy</h1>
+    <p class="updated">Last updated: December 9, 2026</p>
+
+    <p>
+      MiniPod is a voice-first social app for iPhone, Android and the web,
+      built on the open Nostr protocol. This page explains what stays with you,
+      what goes to others, and the two optional features that use MiniPod's own
+      server.
+    </p>
+
+    <h2>What MiniPod does not collect</h2>
+    <ul>
+      <li>Your name, email address or phone number</li>
+      <li>Your location, contacts or address book</li>
+      <li>Analytics, advertising or behavioural tracking data</li>
+      <li>What you listen to</li>
+      <li>Your private key</li>
+    </ul>
+
+    <h2>Your private key</h2>
+    <p>
+      Your Nostr identity is a key pair made on your device. The private key
+      (nsec) is kept on your device: in the Keychain on iPhone, encrypted by
+      the Android Keystore on Android, and in your browser's storage on the
+      web. It is never sent to MiniPod. On iPhone, if you turn on iCloud
+      Keychain backup, a copy is also kept in Apple's end-to-end encrypted
+      iCloud Keychain. If you sign in with a signer app or browser extension,
+      MiniPod never keeps the key at all.
+    </p>
+
+    <h2>What you publish</h2>
+    <p>
+      Clips, profile details, likes and replies go directly from your device
+      to your Nostr relays, and audio and pictures to a media server. These
+      are independent services not run by MiniPod. What you publish is public,
+      and copies may stay on the network even if you delete it.
+    </p>
+
+    <h2>Private and group notes</h2>
+    <p>
+      Private and group notes are encrypted on your device. Only the people in
+      the chat can open them. Voice notes are stored on media servers as
+      scrambled files, uploaded under a one-time key so the server isn't told
+      whose they are (unless every server refuses that, when your own key is
+      used). Relays can see that an encrypted note is waiting for someone, but
+      not what it says. Relays aren't told who sent it.
+    </p>
+
+    <h2>Notifications (optional)</h2>
+    <p>
+      Off until you turn them on. While they are on, MiniPod's server keeps:
+    </p>
+    <ul>
+      <li>your public key (npub)</li>
+      <li>your device or browser's notification token, and whether it is an iPhone, Android phone or browser</li>
+      <li>when your app last checked in</li>
+    </ul>
+    <p>
+      The server sees when an encrypted note arrives for you, but not who sent
+      it or what it says. Apple, Google or your browser's notification service
+      delivers the alert, which carries nothing about the note. Turning
+      notifications off or signing out removes these details. They are also
+      removed if you don't open MiniPod for 30 days.
+    </p>
+
+    <h2>Ask (optional)</h2>
+    <p>
+      Ask is an AI assistant that uses Google Gemini. When you use it, your
+      voice, what you type, your instructions and what Ask remembers about you
+      are sent to Google, which handles them under its own terms. On iPhone
+      they go straight from your phone to Google; only web questions pass
+      through MiniPod's server. In the Android app and on the web they go
+      through MiniPod's server on their way to Google. Either way, MiniPod's
+      server doesn't keep your conversations. It counts the minutes you use,
+      under your public key, to keep use fair. What Ask
+      remembers is kept on your device and, encrypted so only you can read it,
+      on your relays. You can change or delete it in Settings.
+    </p>
+    <p>
+      Google describes how it handles this in the <a
+      href="https://ai.google.dev/gemini-api/terms">Gemini API terms</a>.
+    </p>
+
+    <h2>Your connection</h2>
+    <p>
+      Like any app or website, the relays, media servers and picture hosts
+      MiniPod connects to can see your IP address. To hide it: on Android,
+      turn on Connect through Tor in Settings (it needs the Orbot app; group
+      chats pause while it's on); on iPhone, use a VPN or a Tor app such as
+      Orbot; on the web, use Tor Browser or a VPN. MiniPod's website and
+      server run on Google Cloud with request logs turned off, so MiniPod
+      doesn't keep your IP address.
+    </p>
+
+    <h2>Microphone</h2>
+    <p>
+      The microphone is on only while you record or talk to Ask, or, on iPhone,
+      while hands-free is turned on. Hands-free is off until you turn it on:
+      the phone itself listens for "Hey MiniPod" and a few commands, using
+      on-device speech recognition only. That sound is never saved or sent.
+      Recordings stay on your device until you publish or send them. What you
+      say to Ask is sent as you speak, as explained above.
+    </p>
+
+    <h2>Wallet and payments</h2>
+    <p>
+      Zaps are paid by a Lightning wallet you choose, either through your own
+      Nostr Wallet Connect connection or in a wallet app on your device.
+      MiniPod does not hold funds. If you connect a wallet, its connection
+      details are stored only on your device.
+    </p>
+
+    <h2>Children's privacy</h2>
+    <p>
+      MiniPod is not directed at children under the age of 13 and we do not
+      knowingly collect any information from children.
+    </p>
+
+    <h2>Changes to this policy</h2>
+    <p>
+      If we make material changes to this policy we will update the date at
+      the top of this page.
+    </p>
+
+    <hr class="divider" />
+
+    <p class="footer">
+      Questions? Contact us at
+      <a href="mailto:info@minipod.net">info@minipod.net</a>
+      or visit <a href="https://www.minipod.net">minipod.net</a>.
+    </p>
+  </div>
+</body>
+</html>

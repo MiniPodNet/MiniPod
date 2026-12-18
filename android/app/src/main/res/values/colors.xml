@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Matches AppTheme.kt's dark-mode appBg (Color(0xFF04070C)). Used as the
+         window backdrop so the system status bar / nav bar (transparent under
+         enableEdgeToEdge) doesn't show white through the system chrome. -->
+    <color name="app_bg_dark">#FF04070C</color>
+</resources>

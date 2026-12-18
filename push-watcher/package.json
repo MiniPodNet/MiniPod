@@ -1,0 +1,19 @@
+{
+  "name": "minipod-push-watcher",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Watches Nostr relays for private notes to people who turned on notifications, and sends empty alerts through Apple and Google push.",
+  "type": "module",
+  "main": "watcher.js",
+  "scripts": {
+    "start": "node watcher.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@google-cloud/firestore": "^7.11.0",
+    "@noble/curves": "^1.9.7",
+    "ws": "^8.18.0"
+  }
+}

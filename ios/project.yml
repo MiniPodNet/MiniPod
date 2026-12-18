@@ -1,0 +1,52 @@
+name: MiniPod
+options:
+  bundleIdPrefix: net.minipod
+  deploymentTarget:
+    iOS: "18.0"
+  xcodeVersion: "15"
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+    MARKETING_VERSION: "2.0.0"
+    CURRENT_PROJECT_VERSION: 16
+    PRODUCT_BUNDLE_IDENTIFIER: net.minipod.ios
+    INFOPLIST_FILE: MiniPod/Info.plist
+    DEVELOPMENT_TEAM: "9AU6893FRB"
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_BITCODE: NO
+  configs:
+    Debug:
+      SWIFT_OPTIMIZATION_LEVEL: "-Onone"
+    Release:
+      SWIFT_OPTIMIZATION_LEVEL: "-O"
+
+packages:
+  secp256k1:
+    url: https://github.com/21-DOT-DEV/swift-secp256k1
+    exactVersion: "0.16.0"
+
+targets:
+  MiniPod:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: MiniPod
+        excludes:
+          - "**/*.md"
+    # NOTE: do NOT add an `info:` block here. XcodeGen would then *generate* (overwrite)
+    # MiniPod/Info.plist from this file, stripping hand-maintained keys like
+    # UILaunchStoryboardName / NSMicrophoneUsageDescription / UIBackgroundModes.
+    # The Info.plist is referenced via the INFOPLIST_FILE build setting below instead.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.minipod.ios
+        INFOPLIST_FILE: MiniPod/Info.plist
+        CODE_SIGN_ENTITLEMENTS: MiniPod/MiniPod.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+    dependencies:
+      - package: secp256k1
+    scheme: {}

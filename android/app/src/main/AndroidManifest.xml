@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Required by ExoPlayer.setWakeMode(WAKE_MODE_NETWORK) so streaming playback
+         keeps the network radio active during long buffers and brief screen-off events. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Tactile feedback (Haptics utility on filter taps, mic press, swipe-confirm, etc.) -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Required so AudioPlayer can attach a LoudnessEnhancer to boost quietly-encoded
+         Nostr audio uploads above the ExoPlayer 1.0 software-volume cap. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- Biometric / device-credential gate before revealing the private key or spending. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+
+    <!-- NIP-55: discover on-device Nostr signer apps (e.g. Amber) so the user can sign in
+         and sign events with an external signer without exposing their nsec to MiniPod. -->
+    <queries>
+        <!-- Only to see whether this phone has Google Play services, which alerts need. -->
+        <package android:name="com.google.android.gms" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="nostrsigner" />
+        </intent>
+    </queries>
+
+    <application
+        android:name=".MiniPodApp"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.MiniPod"
+        tools:targetApi="31">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.MiniPod"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="stateAlwaysHidden|adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- minipod.net clip and invite links open in the app (verified by /.well-known/assetlinks.json).
+                 No www: it has no address, and Android 11 and older verify every host or none. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="minipod.net" />
+                <data android:pathPrefix="/clip/" />
+                <data android:pathPrefix="/u/" />
+            </intent-filter>
+            <!-- minipod://u/<npub>: the "I have MiniPod" button on the invite page. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="minipod" android:host="u" />
+                <data android:scheme="minipod" android:host="clip" />
+            </intent-filter>
+        </activity>
+
+        <!-- Share as video: lets the chosen app read the finished video from the cache. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/shared_files" />
+        </provider>
+
+        <!-- Firebase starts only when the person turns notifications on (PushNotifications). -->
+        <meta-data android:name="firebase_messaging_auto_init_enabled" android:value="false" />
+        <meta-data android:name="firebase_analytics_collection_deactivated" android:value="true" />
+        <service
+            android:name=".core.push.MiniPodMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".core.audio.PlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
+
+    </application>
+
+</manifest>

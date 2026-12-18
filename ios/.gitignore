@@ -1,0 +1,21 @@
+# Xcode
+DerivedData/
+build/
+*.xcresult
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcuserdatad/
+*.xcuserstate
+
+# SwiftPM
+.build/
+
+# macOS
+.DS_Store
+
+# Editors
+*.swp
+*.swo
+
+# MarmotKit, fetched by scripts/fetch-marmotkit.sh
+Vendor/
