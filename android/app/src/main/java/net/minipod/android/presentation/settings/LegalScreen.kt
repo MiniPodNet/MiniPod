@@ -91,9 +91,9 @@ enum class LegalDocument(val title: String) {
             LegalSection(Icons.Default.Block, "Blocking Users",
                 "You can block any user from their profile. Blocking is local to your device — it immediately removes that user's posts from your feed. MiniPod does not have the ability to remove a user's content from the broader Nostr network."),
             LegalSection(Icons.Default.Flag, "Reporting",
-                "If you encounter content you find objectionable, tap the creator's profile and use the Report button. This sends an email to the MiniPod team. While we cannot remove content from the Nostr network, we can add problematic pubkeys to a blocklist on any relay we operate, and we take all reports seriously."),
+                "If you encounter content you find objectionable, tap the creator's profile and use the Report button. This sends an email to the MiniPod team. While we cannot remove content from the Nostr network, we read every report and take it seriously."),
             LegalSection(Icons.Default.Mic, "Audio Content",
-                "MiniPod is audio-only. Users cannot post images, videos, or text threads through this app. You are responsible for ensuring you have the right to share any audio you publish."),
+                "Clips on MiniPod are audio. Your profile can have a picture, and you can share a clip as a short video. You are responsible for making sure you have the right to share any audio or pictures you publish."),
             LegalSection(Icons.Default.VerifiedUser, "User Empowerment",
                 "Because Nostr is censorship-resistant, your primary tools for managing your experience are blocking and muting. These give you direct control over what appears in your feed without relying on a central authority.")
         )

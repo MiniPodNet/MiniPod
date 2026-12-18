@@ -60,9 +60,9 @@ enum LegalDocument {
                 ("person.slash.fill",    "Blocking Users",
                  "You can block any user from their profile. Blocking is local to your device — it immediately removes that user's posts from your feed. MiniPod does not have the ability to remove a user's content from the broader Nostr network."),
                 ("flag.fill",            "Reporting",
-                 "If you encounter content you find objectionable, use Report on the clip or on its creator's profile. You can publish a report on Nostr, which is public and signed by your account, or email the MiniPod team privately at info@minipod.net. Reporting a clip hides it for you straight away. While we cannot remove content from the Nostr network, we can add problematic pubkeys to a blocklist on any relay we operate, and we take all reports seriously."),
+                 "If you encounter content you find objectionable, use Report on the clip or on its creator's profile. You can publish a report on Nostr, which is public and signed by your account, or email the MiniPod team privately at info@minipod.net. Reporting a clip hides it for you straight away. While we cannot remove content from the Nostr network, we read every report and take it seriously."),
                 ("music.mic",            "Audio Content",
-                 "MiniPod is audio-only. Users cannot post images, videos, or text threads through this app. You are responsible for ensuring you have the right to share any audio you publish."),
+                 "Clips on MiniPod are audio. Your profile can have a picture, and you can share a clip as a short video. You are responsible for making sure you have the right to share any audio or pictures you publish."),
                 ("checkmark.shield.fill", "User Empowerment",
                  "Because Nostr is censorship-resistant, your primary tools for managing your experience are blocking and muting. These give you direct control over what appears in your feed without relying on a central authority.")
             ]
