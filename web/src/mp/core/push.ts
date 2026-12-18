@@ -7,6 +7,8 @@ import { create } from 'zustand'
 import { bridgeUrl, proof } from './ask'
 import { load, save } from './storage'
 import { me, useAuth } from '../state/auth'
+import { finalizeEvent, generateSecretKey } from 'nostr-tools'
+import { now, type NostrEvent } from './nostr'
 
 const VAPID_PUBLIC = 'BBhCAvLtRXY1i5tOwuqWLYzhSlQJVlb0tTPIve7DjcmC_5bv7t0z4JUcTDVJxUt5Cdg4HCDcikZZrPZmZy3GO4U'
 const key = (pk: string) => 'mp2.push.' + pk
@@ -29,19 +31,24 @@ const PENDING_OFF = 'mp2.push.pendingOff'
 const sync = (pk: string) => {
   usePush.setState({ on: !!pk && load<boolean>(key(pk), false) })
   if (pk) void reconcile(pk)
+  // Removals left over from "Delete everything": there's no account to ask with now, and none is
+  // needed (holding the subscription is proof enough), so a key made for this alone signs them.
+  else if (pendingOff().length) inOrder(async () => { for (const t of pendingOff()) await remove(t, undefined, true) })
 }
 useAuth.subscribe((s, before) => { if (s.pubkey !== before.pubkey) sync(s.pubkey) })
 queueMicrotask(() => sync(useAuth.getState().pubkey))
 
 const base = () => { const u = new URL(bridgeUrl()); return `${u.protocol === 'ws:' ? 'http:' : 'https:'}//${u.host}` }
 
-async function post(path: string, body: unknown): Promise<boolean> {
+async function post(path: string, body: unknown, anonymous = false): Promise<boolean> {
   try {
     const url = base() + path
     const data = new TextEncoder().encode(JSON.stringify(body))
+    const key = anonymous ? generateSecretKey() : null
+    const signWith = key ? async (t: { kind: number; tags: string[][]; content: string }) => finalizeEvent({ ...t, created_at: now() }, key) as NostrEvent : undefined
     const r = await fetch(url, {
       method: 'POST', body: data, signal: AbortSignal.timeout(15000),
-      headers: { authorization: 'Nostr ' + await proof(url, 'POST', data), 'content-type': 'application/json' },
+      headers: { authorization: 'Nostr ' + await proof(url, 'POST', data, signWith), 'content-type': 'application/json' },
     })
     return r.ok
   } catch { return false }
@@ -55,9 +62,21 @@ async function registration(): Promise<ServiceWorkerRegistration | null> {
 const fromB64url = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
 
 const pendingOff = () => load<string[]>(PENDING_OFF, [])
-async function remove(token: string) {
-  save(PENDING_OFF, [...pendingOff().filter(t => t !== token), token].slice(-10))
-  if (await post('/push/unregister', { token })) save(PENDING_OFF, pendingOff().filter(t => t !== token))
+/** Removal that survives a lost connection: kept until the server confirms it. With `account`, only
+ *  that account's sign-up is removed (when another takes over); without, whatever this browser has. */
+async function remove(token: string, account?: string, anonymous = false) {
+  if (!account) save(PENDING_OFF, [...pendingOff().filter(t => t !== token), token].slice(-10))
+  const ok = await post('/push/unregister', account ? { token, pubkey: account } : { token }, anonymous)
+  if (ok && !account) save(PENDING_OFF, pendingOff().filter(t => t !== token))
+}
+
+/** Sign-ups and removals go to the server one at a time, in the order they were made, so a slow one
+ *  can never land after the one that replaced it. */
+let reconciling = Promise.resolve()
+function inOrder<T>(work: () => Promise<T>): Promise<T> {
+  const run = reconciling.then(work)
+  reconciling = run.then(() => undefined, () => undefined)
+  return run
 }
 
 /**
@@ -65,9 +84,8 @@ async function remove(token: string) {
  * the subscription over when another account owned it, and renews this account's sign-up (the server
  * forgets browsers that haven't been opened for 30 days).
  */
-let reconciling = Promise.resolve()
 function reconcile(pk: string) {
-  reconciling = reconciling.then(async () => {
+  return inOrder(async () => {
     if (me() !== pk) return
     for (const t of pendingOff()) await remove(t)
     const reg = pushSupported() ? await registration() : null
@@ -76,10 +94,10 @@ function reconcile(pk: string) {
     const wanted = load<boolean>(key(pk), false) && typeof Notification !== 'undefined' && Notification.permission === 'granted'
     if (sub && owner && owner !== pk) {
       // Another account's alerts must not keep arriving here while this one is open.
-      await remove(JSON.stringify(sub.toJSON()))
+      await remove(JSON.stringify(sub.toJSON()), owner)
       await sub.unsubscribe().catch(() => false)
       save(OWNER, '')
-      if (wanted && me() === pk) await turnOnPush()
+      if (wanted && me() === pk) await subscribe(pk)
       return
     }
     if (!wanted) {
@@ -87,9 +105,8 @@ function reconcile(pk: string) {
       return
     }
     if (sub) { if (await post('/push/register', { platform: 'web', token: JSON.stringify(sub.toJSON()) })) save(OWNER, pk) }
-    else if (me() === pk) await turnOnPush()
+    else if (me() === pk) await subscribe(pk)
   }).catch(() => undefined)
-  return reconciling
 }
 
 /** Returns a reason when it couldn't be turned on. */
@@ -98,8 +115,14 @@ export async function turnOnPush(): Promise<string | null> {
   if (!pk) return 'Sign in first.'
   if (!pushSupported()) return needsHomeScreen() ? 'On iPhone, add MiniPod to your Home Screen first (Share, then Add to Home Screen).' : "This browser can't show notifications."
   if (await Notification.requestPermission() !== 'granted') return 'Notifications are blocked for this site. Allow them in your browser settings.'
+  return inOrder(() => subscribe(pk))
+}
+
+async function subscribe(pk: string): Promise<string | null> {
   const reg = await registration()
   if (!reg) return "Notifications aren't ready yet. Reload the page and try again."
+  // Signed out or switched while waiting its turn: not signed up.
+  if (me() !== pk) return null
   try {
     const sub = await reg.pushManager.getSubscription() ?? await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64url(VAPID_PUBLIC) })
     const token = JSON.stringify(sub.toJSON())
@@ -117,6 +140,10 @@ export async function turnOffPush() {
   const pk = me()
   if (pk) save(key(pk), false)
   usePush.setState({ on: false })
+  return inOrder(() => unsubscribe())
+}
+
+async function unsubscribe() {
   const sub = await (await registration())?.pushManager.getSubscription().catch(() => null)
   if (!sub) return
   // Kept and tried again if the server can't be reached. Unsubscribing also stops delivery at the

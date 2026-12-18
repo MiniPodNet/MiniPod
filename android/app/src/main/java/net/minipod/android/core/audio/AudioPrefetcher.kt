@@ -21,6 +21,8 @@ import timber.log.Timber
  * bandwidth from the track currently playing. The remainder streams (and lands in the
  * same cache) once the user actually reaches the post.
  */
+// Media3's cache classes are marked unstable (they may change between versions); used knowingly.
+@androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 class AudioPrefetcher(
     private val cacheDataSourceFactory: CacheDataSource.Factory
 ) {

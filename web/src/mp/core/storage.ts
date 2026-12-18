@@ -1,4 +1,5 @@
-// Small wrappers around localStorage that never throw (private mode, full storage).
+// Small wrappers around localStorage that never throw (private mode, full storage), and deleting
+// browser databases for good.
 
 export function load<T>(key: string, fallback: T): T {
   try {
@@ -20,7 +21,7 @@ export function saveText(key: string, value: string) {
 }
 
 /** A list of ids kept on this device and mirrored in memory, since lists check it for every row.
- *  Each account has its own: `useAccount` switches every list to the account in use. */
+ *  Each account has its own: `switchAccount` switches every list to the account in use. */
 export class IdStore {
   private ids: Set<string>
   private listeners = new Set<() => void>()
@@ -36,7 +37,7 @@ export class IdStore {
 
   /** Switches every list to this account's (none when signed out). A list kept from before lists were
    *  each account's own goes to the only account on this browser; with several it's left unused. */
-  static useAccount(pubkey: string, onlyAccount: boolean) {
+  static switchAccount(pubkey: string, onlyAccount: boolean) {
     for (const s of IdStore.all) {
       s.key = pubkey ? `${s.base}.${pubkey}` : ''
       if (pubkey && onlyAccount) {
@@ -71,4 +72,30 @@ export class IdStore {
   private notify() { this.version++; for (const l of this.listeners) l() }
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
   snapshot = () => this.version
+}
+
+/** Databases still to delete, in case the page closed or a database couldn't go yet. */
+const WIPE_KEY = 'mp2.wipe'
+
+/** True once the database is really gone. A database another tab still has open is "blocked": the
+ *  browser deletes it once that tab lets go, so it isn't counted as done until then. */
+export const deleteDatabase = (name: string) => new Promise<boolean>(resolve => {
+  try {
+    const r = indexedDB.deleteDatabase(name)
+    r.onsuccess = () => resolve(true)
+    r.onerror = () => resolve(false)
+  } catch { resolve(false) }
+  setTimeout(() => resolve(false), 4000)
+})
+
+/** Deletes the given databases and any left from before. True when none is left; the rest stay on
+ *  the list for the next start. */
+export async function finishWipe(more: string[] = []): Promise<boolean> {
+  const names = [...new Set([...load<string[]>(WIPE_KEY, []), ...more])]
+  if (!names.length) return true
+  if (more.length) save(WIPE_KEY, names)
+  const left: string[] = []
+  await Promise.all(names.map(async n => { if (!await deleteDatabase(n)) left.push(n) }))
+  try { if (left.length) save(WIPE_KEY, left); else localStorage.removeItem(WIPE_KEY) } catch { /* private */ }
+  return !left.length
 }

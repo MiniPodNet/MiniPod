@@ -582,7 +582,20 @@ function pushRequest(path, req, res) {
         if (typeof input.token !== 'string') return reply(400, { error: 'bad token' });
         // The token is this device's own secret address, so holding it is proof enough to remove it,
         // whichever account signs: an app that switched accounts, or retries later, can still say "off".
-        await fs('DELETE', `minipod_push_devices/${sha256hex(input.token)}`);
+        const doc = `minipod_push_devices/${sha256hex(input.token)}`;
+        // With an account named, only that account's sign-up goes: a removal that arrives late can't
+        // cancel the sign-up of the account that took over on this device since.
+        if (typeof input.pubkey === 'string') {
+          const found = await fs('GET', doc);
+          if (!found || found.fields?.pubkey?.stringValue !== input.pubkey) return reply(200, { ok: true });
+          const gone = await fetch(`${FS}/${doc}?currentDocument.updateTime=${encodeURIComponent(found.updateTime)}`, {
+            method: 'DELETE', headers: { authorization: `Bearer ${await googleToken()}` },
+          });
+          // Changed in between (signed up again): it stays.
+          if (!gone.ok && gone.status !== 404 && gone.status !== 400 && gone.status !== 409) throw new Error(`firestore ${gone.status}`);
+          return reply(200, { ok: true });
+        }
+        await fs('DELETE', doc);
         return reply(200, { ok: true });
       }
       // Older apps still tell us which note is their own copy. That would say who sent it, so it's

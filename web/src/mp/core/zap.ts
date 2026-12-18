@@ -6,10 +6,16 @@ import { isAllowedRelay, isHex64, Kind, now, publicHttps, type NostrEvent } from
 import { RelayPool } from './pool'
 import { getRelays } from './relays'
 import { loadText, saveText } from './storage'
+import { me } from '../state/auth'
 
-const WALLET_KEY = 'sharp.nwcURI'
-export const getWallet = () => loadText(WALLET_KEY).trim()
-export const setWallet = (uri: string) => saveText(WALLET_KEY, uri.trim())
+// Each account's wallet and Lightning address are kept under its own public key, and read for the
+// account this window shows, so one window can never pay from another account's wallet.
+const walletKey = (pk: string) => `sharp.nwcURI.${pk}`
+const addressKey = (pk: string) => `sharp.lightningAddress.${pk}`
+export const getWallet = (pk = me()) => pk ? loadText(walletKey(pk)).trim() : ''
+export const setWallet = (uri: string, pk = me()) => { if (pk) saveText(walletKey(pk), uri.trim()) }
+export const getLightningAddress = (pk = me()) => pk ? loadText(addressKey(pk)).trim() : ''
+export const setLightningAddress = (address: string, pk = me()) => { if (pk) saveText(addressKey(pk), address.trim()) }
 
 export function parseWallet(uri: string): { wallet: string; secret: string; relays: string[] } | null {
   try {
@@ -68,7 +74,10 @@ export async function plainInvoice(lightning: string, sats: number): Promise<str
 
 export class WalletPending extends Error {}
 
-export async function payWithWallet(uri: string, invoice: string): Promise<void> {
+/** Pays from `payer`'s connected wallet. Checked again just before sending, after the invoice came
+ *  back: if the window has since switched account or wallet, nothing is paid. */
+export async function payWithWallet(payer: string, uri: string, invoice: string): Promise<void> {
+  if (!payer || me() !== payer || getWallet(payer) !== uri) throw new Error('Your account or wallet changed while this was getting ready, so nothing was paid')
   const w = parseWallet(uri)
   if (!w) throw new Error('Wallet connection failed. Connect it again in Settings')
   const key = hexToBytes(w.secret)

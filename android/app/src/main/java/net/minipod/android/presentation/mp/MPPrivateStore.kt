@@ -587,8 +587,9 @@ class PrivateChatStore(
         marmotGroups = s.marmotGroups.orEmpty()
     }
 
-    /** Every account's chats and the decrypted notes, when everything on this phone is deleted. */
-    suspend fun forgetAll() {
+    /** Every account's chats and the decrypted notes, when everything on this phone is deleted. False
+     *  when some group chats couldn't be removed. */
+    suspend fun forgetAll(): Boolean {
         myPubkey = ""
         messages = emptyList(); hearts = emptyMap(); chatZaps = emptyMap(); profiles = emptyMap(); lastFetch = null; lastRefresh = 0L
         hasChecked = false; couldNotCheck = false
@@ -596,7 +597,7 @@ class PrivateChatStore(
         marmotFor = ""
         load()
         File(context.cacheDir, "PrivateNotes").deleteRecursively()
-        marmot.forgetAll()
+        return marmot.forgetAll()
     }
 
     /** One account's chats and the decrypted notes, after it signed out. False when some couldn't be deleted. */

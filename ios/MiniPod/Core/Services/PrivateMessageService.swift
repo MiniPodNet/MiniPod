@@ -266,22 +266,33 @@ final class PrivateMessageService {
         let own = blossomServers == BlossomServers.fallbacks ? [] : blossomServers
         let servers = Array(NSOrderedSet(array: own + BlossomServers.privateNotes)) as? [String] ?? BlossomServers.privateNotes
         // The upload is signed with a key made for this one file and then forgotten, so the media
-        // server can't tell whose note it is. Only if every server refuses that is the person's own
-        // key used (some servers accept known accounts only).
+        // server can't tell whose note it is. The person's own key is used only with a server that
+        // answered and refused that key (some accept known accounts only); a server that timed out
+        // or couldn't be reached never gets it.
         let key = try secp256k1.Signing.PrivateKey()
         let oneTime = LocalEventSigner(privateKeyBytes: Array(key.dataRepresentation),
                                        publicKeyHex: NIP19.bytesToHex(key.publicKey.xonly.bytes))
-        for signer in [oneTime as EventSigner, signer] {
-            guard let permission = try? await BlossomUploader.authorizationHeader(sha256: file.sha256, signer: signer) else { continue }
-            var urls: [String] = []
-            for server in servers where urls.count < 2 {
+        var urls: [String] = []
+        var refused: [String] = []
+        // Never nil here: a missing header would let the uploader sign with the account itself.
+        guard let permission = try await BlossomUploader.authorizationHeader(sha256: file.sha256, signer: oneTime) else { throw SendError.uploadFailed }
+        for server in servers where urls.count < 2 {
+            do {
+                urls.append(try await BlossomUploader(serverURL: server)
+                    .upload(data: file.data, mimeType: "application/octet-stream", authorization: permission, timeout: 20))
+            } catch BlossomError.uploadFailed(let code, _) where code == 401 || code == 403 {
+                refused.append(server)
+            } catch {}
+        }
+        if urls.isEmpty, !refused.isEmpty, let own = (try? await BlossomUploader.authorizationHeader(sha256: file.sha256, signer: signer)) ?? nil {
+            for server in refused where urls.count < 2 {
                 if let uploaded = try? await BlossomUploader(serverURL: server)
-                    .upload(data: file.data, mimeType: "application/octet-stream", authorization: permission, timeout: 20) {
+                    .upload(data: file.data, mimeType: "application/octet-stream", authorization: own, timeout: 20) {
                     urls.append(uploaded)
                 }
             }
-            if !urls.isEmpty { return (file, urls) }
         }
+        if !urls.isEmpty { return (file, urls) }
         throw SendError.uploadFailed
     }
 

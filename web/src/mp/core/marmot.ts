@@ -9,7 +9,7 @@ import { indexedDBDatabase, indexedDBMediaCache } from '@internet-privacy/marmot
 import { SimplePool } from 'nostr-tools/pool'
 import { finalizeEvent, generateSecretKey, getEventHash } from 'nostr-tools'
 import type { NostrEvent } from './nostr'
-import { load, save } from './storage'
+import { finishWipe, load, save } from './storage'
 import { decrypt44, encrypt44, me, sign } from '../state/auth'
 import { inboxRelays, ownInbox, type Message, type Reaction } from './private'
 
@@ -460,30 +460,15 @@ export const marmot = new MarmotService()
 // MARK: Deleting
 
 const DB_PREFIX = 'mp2-marmot-'
-/** Databases still to delete, in case the page closed before the browser got to it. */
-const WIPE_KEY = 'mp2.wipe'
-
-const deleteDatabase = (name: string) => new Promise<boolean>(resolve => {
-  const r = indexedDB.deleteDatabase(name)
-  r.onsuccess = () => resolve(true)
-  r.onerror = () => resolve(false)
-  setTimeout(() => resolve(false), 4000)
-})
-
-/** Deletes the Marmot chats, their keys and their files from this browser: one account's, or everyone's. */
-export async function wipeMarmot(pubkey = '') {
+/** Deletes the Marmot chats, their keys and their files from this browser: one account's, or
+ *  everyone's. True when every one is gone. The list is deleted from directly, and also kept so a
+ *  later start finishes the job if the page closes first or a database can't go yet. */
+export async function wipeMarmot(pubkey = ''): Promise<boolean> {
   marmot.stop()
-  const names = new Set<string>(load<string[]>(WIPE_KEY, []))
+  const names = new Set<string>()
   for (const pk of pubkey ? [pubkey] : accounts()) for (const part of [':account', ':media']) names.add(DB_PREFIX + pk + part)
   try { for (const d of await indexedDB.databases()) if (d.name?.startsWith(DB_PREFIX + pubkey)) names.add(d.name) } catch { /* older browsers can't list them */ }
-  save(WIPE_KEY, [...names])
-  await finishWipe()
+  return finishWipe([...names])
 }
 
 const accounts = () => { try { return Object.keys(localStorage).filter(k => k.startsWith('mp2.marmot.client.')).map(k => k.slice(18)) } catch { return [] } }
-
-export async function finishWipe() {
-  const left: string[] = []
-  await Promise.all(load<string[]>(WIPE_KEY, []).map(async n => { if (!await deleteDatabase(n)) left.push(n) }))
-  try { if (left.length) save(WIPE_KEY, left); else localStorage.removeItem(WIPE_KEY) } catch { /* private */ }
-}

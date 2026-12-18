@@ -109,11 +109,15 @@ final class MarmotService: @unchecked Sendable {
 
     init() { if UserDefaults.standard.bool(forKey: Self.deletingKey) { Self.deleteFiles() } }
 
-    private static func deleteFiles() {
+    /// True when both the folder and the keys are gone; until then the next launch tries again.
+    @discardableResult
+    private static func deleteFiles() -> Bool {
         try? FileManager.default.removeItem(at: folder)
-        SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: keychainService,
-                       kSecAttrSynchronizable: kSecAttrSynchronizableAny] as CFDictionary)
-        if !FileManager.default.fileExists(atPath: folder.path) { UserDefaults.standard.removeObject(forKey: deletingKey) }
+        let status = SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: keychainService,
+                                    kSecAttrSynchronizable: kSecAttrSynchronizableAny] as CFDictionary)
+        let gone = !FileManager.default.fileExists(atPath: folder.path) && (status == errSecSuccess || status == errSecItemNotFound)
+        if gone { UserDefaults.standard.removeObject(forKey: deletingKey) }
+        return gone
     }
 
     private func locked<T>(_ work: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return work() }
@@ -418,21 +422,23 @@ final class MarmotService: @unchecked Sendable {
         guard let m = try? runtime(), let accounts = try? m.listAccounts() else { return false }
         guard accounts.contains(where: { $0.accountIdHex == pubkey }) else { return true }
         // The only account here: everything goes, which also clears what removing one would leave.
-        if accounts.count == 1 { await forgetAll(); return true }
+        if accounts.count == 1 { return await forgetAll() }
         do { try await m.removeAccount(accountRef: pubkey); return true } catch {
             marmotLog.error("[Marmot] remove: \(String(describing: error), privacy: .private)")
             return false
         }
     }
 
-    /// Deletes every account's Marmot chats, files and keys from this phone.
-    func forgetAll() async {
+    /// Deletes every account's Marmot chats, files and keys from this phone. True when they're gone;
+    /// otherwise the next launch finishes the job.
+    @discardableResult
+    func forgetAll() async -> Bool {
         stopUsing(nil)
         UserDefaults.standard.set(true, forKey: Self.deletingKey)
         let m: Marmot? = locked { defer { marmot = nil; started = false }; return marmot }
         // Closed first, so nothing is written back after the folder is gone.
         if let m { try? await m.shutdownAndClose() }
-        Self.deleteFiles()
+        return Self.deleteFiles()
     }
 
     private func stopUsing(_ pubkey: String?) {

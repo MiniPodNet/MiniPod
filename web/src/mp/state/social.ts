@@ -63,8 +63,11 @@ const values = (list: ListState, name: string) => list.tags.filter(t => t[0] ===
 
 function apply() {
   const { contacts, bookmarks, hidden } = account.lists
-  const privately = new Set(values(hidden, 'p'))
-  const following = new Set([...values(contacts, 'p'), ...privately]), saved = new Set(values(bookmarks, 'e'))
+  const open = new Set(values(contacts, 'p'))
+  // The lock shows only when the person really is off the public list: someone on both is followed
+  // publicly, whatever the private list says.
+  const privately = new Set(values(hidden, 'p').filter(p => !open.has(p)))
+  const following = new Set([...open, ...privately]), saved = new Set(values(bookmarks, 'e'))
   for (const s of account.shown) {
     const set = s.what === 'follow' ? following : saved
     for (const id of s.ids) if (s.on) set.add(id); else set.delete(id)
@@ -163,15 +166,17 @@ async function setHidden(a: Account, pubkey: string, on: boolean): Promise<boole
 
 /** Follow someone without it showing on your public list. Moves them off it if they were there. */
 export async function followPrivately(pubkey: string): Promise<boolean> {
-  let wasRead = false
+  let stage: 'read' | 'private' | 'public' = 'read'
   const done = await change('follow', [pubkey], true, async a => {
     if (!(await read(a, 'contacts')) || !current(a)) return false
-    wasRead = true
+    stage = 'private'
     // On the private list first, so a failure in between never loses the person.
     if (!(await setHidden(a, pubkey, true))) return false
+    stage = 'public'
     return has(a.lists.contacts, 'p', pubkey) ? send(a, 'contacts', without(a.lists.contacts, 'p', pubkey)) : true
   })
-  if (!done) toast(wasRead ? "Couldn't follow. Try again" : COULD_NOT_LOAD, 'error')
+  if (!done) toast(stage === 'read' ? COULD_NOT_LOAD : stage === 'private' ? "Couldn't follow. Try again"
+    : "They're still on your public follow list, so this isn't private yet. Try again", 'error')
   return done
 }
 

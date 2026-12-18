@@ -298,9 +298,10 @@ private fun HomePage(settingsVM: SettingsViewModel, onOpen: (SettingsPage) -> Un
             if (what == "out") listOf(MPChoice("Sign out") { signOut(false) }, MPChoice("Sign out and delete chats", destructive = true) { signOut(true) })
             else listOf(MPChoice("Delete all data and sign out", destructive = true) {
                 scope.launch {
-                    cleaner.deleteAllLocalData()
+                    val complete = cleaner.deleteAllLocalData()
                     relayPool.ensureConnected()
-                    toasts.show("Account deleted from this device", ToastType.Info)
+                    if (complete) toasts.show("Account deleted from this device", ToastType.Info)
+                    else toasts.show("Account deleted, but some group chats couldn't be removed. Try Delete account again, or clear MiniPod's storage in Android settings.", ToastType.Error)
                     onDone()
                 }
             })

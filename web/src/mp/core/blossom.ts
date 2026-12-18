@@ -37,22 +37,29 @@ async function permission(hash: string, sign: Sign): Promise<string> {
 export async function uploadPrivateNote(blob: Blob, sign: Sign): Promise<string[]> {
   const hash = await sha256(await blob.arrayBuffer())
   // Signed with a key made for this one file and then forgotten, so the media server can't tell whose
-  // note it is. Only if every server refuses that is the person's own key used (some servers accept
-  // known accounts only).
+  // note it is. The person's own key is used only with a server that answered and refused that key
+  // (some accept known accounts only); a server that timed out or couldn't be reached never gets it.
   const oneTimeKey = generateSecretKey()
   const oneTime: Sign = async t => finalizeEvent({ ...t, created_at: t.created_at ?? now() }, oneTimeKey) as NostrEvent
-  for (const signer of [oneTime, sign]) {
-    let header: string
-    try { header = await permission(hash, signer) } catch { continue }
-    const urls: string[] = []
-    for (const server of PRIVATE_SERVERS) {
-      if (urls.length === 2) break
-      try { urls.push(await put(server, blob, hash, header, () => {}, 25_000)) } catch { /* try the next one */ }
-    }
-    if (urls.length) return urls
+  const urls: string[] = []
+  const refused: string[] = []
+  const header = await permission(hash, oneTime)
+  for (const server of PRIVATE_SERVERS) {
+    if (urls.length === 2) break
+    try { urls.push(await put(server, blob, hash, header, () => {}, 25_000)) } catch (e) { if (e instanceof Refused) refused.push(server) }
   }
-  return []
+  if (urls.length || !refused.length) return urls
+  let own: string
+  try { own = await permission(hash, sign) } catch { return [] }
+  for (const server of refused) {
+    if (urls.length === 2) break
+    try { urls.push(await put(server, blob, hash, own, () => {}, 25_000)) } catch { /* try the next one */ }
+  }
+  return urls
 }
+
+/** The server answered and said no to this permission (as opposed to not answering at all). */
+class Refused extends Error {}
 
 export async function upload(blob: Blob, pubkey: string, sign: Sign, onProgress: (fraction: number) => void): Promise<string> {
   const hash = await sha256(await blob.arrayBuffer())
@@ -75,6 +82,7 @@ function put(server: string, blob: Blob, hash: string, auth: string, onProgress:
     request.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total) }
     request.onerror = request.ontimeout = () => reject(new Error("Couldn't upload the clip. Check your connection and try again."))
     request.onload = () => {
+      if (request.status === 401 || request.status === 403) return reject(new Refused(`Upload failed (${request.status}).`))
       if (request.status < 200 || request.status >= 300) return reject(new Error(`Upload failed (${request.status}).`))
       try {
         const d = JSON.parse(request.responseText) as { url?: string; sha256?: string }

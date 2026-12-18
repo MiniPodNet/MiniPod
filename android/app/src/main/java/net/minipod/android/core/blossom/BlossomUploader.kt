@@ -63,24 +63,35 @@ class BlossomUploader(
     suspend fun uploadPrivateNote(file: File, signer: EventSigner): List<String> {
         val sha256 = file.sha256Hex()
         // Signed with a key made for this one file and then forgotten, so the media server can't
-        // tell whose note it is. Only if every server refuses that is the person's own key used
-        // (some servers accept known accounts only).
+        // tell whose note it is. The person's own key is used only with a server that answered and
+        // refused that key (some accept known accounts only); a server that timed out or couldn't be
+        // reached never gets it.
         val priv = net.minipod.android.core.nostr.Secp256k1Keys.randomPrivkey()
         val oneTime = net.minipod.android.core.nostr.LocalEventSigner(priv, net.minipod.android.core.nostr.nips.Nip19.bytesToHex(net.minipod.android.core.nostr.Secp256k1Keys.xonlyPubkey(priv)))
-        for (who in listOf(oneTime, signer)) {
-            val authHeader = runCatching { buildAuthHeader(file, sha256, who) }.getOrNull() ?: continue
-            val urls = withContext(Dispatchers.IO) {
-                val found = mutableListOf<String>()
-                for (server in PRIVATE_NOTE_SERVERS) {
-                    if (found.size == 2) break
-                    runCatching { uploadToServer(file, server, authHeader, sha256, {}, privateClient) }.onSuccess { found += it }
-                }
-                found
+        val header = buildAuthHeader(file, sha256, oneTime)
+        val urls = mutableListOf<String>()
+        val refused = mutableListOf<String>()
+        withContext(Dispatchers.IO) {
+            for (server in PRIVATE_NOTE_SERVERS) {
+                if (urls.size == 2) break
+                runCatching { uploadToServer(file, server, header, sha256, {}, privateClient) }
+                    .onSuccess { urls += it }
+                    .onFailure { if (it is Refused) refused += server }
             }
-            if (urls.isNotEmpty()) return urls
         }
-        return emptyList()
+        if (urls.isNotEmpty() || refused.isEmpty()) return urls
+        val own = runCatching { buildAuthHeader(file, sha256, signer) }.getOrNull() ?: return urls
+        withContext(Dispatchers.IO) {
+            for (server in refused) {
+                if (urls.size == 2) break
+                runCatching { uploadToServer(file, server, own, sha256, {}, privateClient) }.onSuccess { urls += it }
+            }
+        }
+        return urls
     }
+
+    /** The server answered and said no to this permission (as opposed to not answering at all). */
+    private class Refused(message: String) : IllegalStateException(message)
 
     /** Gives up on a stuck server sooner, so the next one can take the note. */
     private val privateClient = client.newBuilder()
@@ -147,7 +158,9 @@ class BlossomUploader(
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 val reason = response.header("X-Reason")
-                throw IllegalStateException("Upload HTTP ${response.code}${reason?.let { " - $it" } ?: ""}")
+                val message = "Upload HTTP ${response.code}${reason?.let { " - $it" } ?: ""}"
+                if (response.code == 401 || response.code == 403) throw Refused(message)
+                throw IllegalStateException(message)
             }
             val responseBody = response.body?.string()?.takeIf { it.isNotBlank() }
                 ?: throw IllegalStateException("Empty upload response")

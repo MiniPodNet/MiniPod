@@ -327,6 +327,21 @@ async function bytesUpTo(response: Response, limit: number): Promise<Uint8Array>
   if (Number(response.headers.get('content-length') ?? 0) > limit) throw tooBig()
   const reader = response.body?.getReader()
   if (!reader) return new Uint8Array(await response.arrayBuffer())
+  // Written straight into one buffer when the size is known, so a large note isn't held twice.
+  // (Not when it came compressed: the length is then the compressed one.)
+  const said = response.headers.get('content-encoding') ? 0 : Number(response.headers.get('content-length') ?? 0)
+  if (said > 0) {
+    const out = new Uint8Array(said)
+    let at = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (at + value.length > said) { void reader.cancel(); throw new Error("The voice note couldn't be downloaded") }
+      out.set(value, at)
+      at += value.length
+    }
+    return at === said ? out : out.subarray(0, at)
+  }
   const parts: Uint8Array[] = []
   let total = 0
   for (;;) {
@@ -336,15 +351,18 @@ async function bytesUpTo(response: Response, limit: number): Promise<Uint8Array>
     if (total > limit) { void reader.cancel(); throw tooBig() }
     parts.push(value)
   }
-  return new Uint8Array(await new Blob(parts as BlobPart[]).arrayBuffer())
+  const out = new Uint8Array(total)
+  let at = 0
+  for (const p of parts.splice(0)) { out.set(p, at); at += p.length }
+  return out
 }
 
 async function loadFrom(url: string, file: FileRef): Promise<Blob> {
   // AES-256-GCM as the apps send it: a 32-byte key and a 12-byte nonce, nothing else.
   if (!/^[0-9a-f]{64}$/i.test(file.key) || !/^[0-9a-f]{24}$/i.test(file.nonce)) throw new Error('The voice note could not be decrypted')
-  const response = await fetch(url, { signal: AbortSignal.timeout(20_000) })
-  // A server may send the browser elsewhere; only to another public address.
-  if (response.redirected && !publicHttps(response.url)) throw new Error("The voice note couldn't be downloaded")
+  // Redirects are refused: a browser can't check where one leads before going there, so a server
+  // could send it anywhere (the other copy is tried instead).
+  const response = await fetch(url, { signal: AbortSignal.timeout(20_000), redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer' })
   if (!response.ok) throw new Error("The voice note couldn't be downloaded")
   const data = await bytesUpTo(response, LARGEST_NOTE)
   if (file.sha256 && (await sha256Hex(data)) !== file.sha256.toLowerCase()) throw new Error("The downloaded voice note doesn't match the message")

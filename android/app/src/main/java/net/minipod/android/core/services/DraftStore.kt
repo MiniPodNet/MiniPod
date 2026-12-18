@@ -59,7 +59,9 @@ class DraftStore(
             createdAtMillis = System.currentTimeMillis(),
             owner = owner
         )
-        persist(listOf(draft) + everyone())
+        // Saved only if the list of drafts was really written too: otherwise the recording would be
+        // left on the phone with nothing pointing to it.
+        try { persist(listOf(draft) + everyone()) } catch (e: Exception) { draftFile.delete(); throw e }
         return draft
     }
 
@@ -77,10 +79,17 @@ class DraftStore(
             gson.fromJson<List<RecordingDraft>>(metadataFile.readText(), listType)
                 .filter { File(it.filePath).exists() }
         }.getOrDefault(emptyList())
+        // Older drafts don't say whose they are. Only once, the first time this version runs with an
+        // account signed in, do they go to that account if it's the only one: it could already see and
+        // post every draft. After that, or with several accounts, they stay hidden from everyone (and
+        // go with "Delete everything"). Who's still signed in later never decides whose they are.
         val accounts = keyManager.accountPubkeys.value
+        if (accounts.isEmpty() || adopted.exists()) return all
+        runCatching { adopted.createNewFile() }
         if (accounts.size != 1 || all.none { it.owner == null }) return all
-        return all.map { if (it.owner == null) it.copy(owner = accounts[0]) else it }.also(::persist)
+        return all.map { if (it.owner == null) it.copy(owner = accounts[0]) else it }.also { runCatching { persist(it) } }
     }
+    private val adopted: File by lazy { File(draftDir, ".owners-set") }
 
     /** Deletes one of your own drafts; anyone else's is left alone. */
     fun deleteDraft(draftId: String) {
@@ -98,7 +107,7 @@ class DraftStore(
     private fun remove(which: (RecordingDraft) -> Boolean) {
         val (gone, kept) = everyone().partition(which)
         gone.forEach { File(it.filePath).delete() }
-        persist(kept)
+        runCatching { persist(kept) }
     }
 
     private fun persist(drafts: List<RecordingDraft>) {

@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -121,6 +122,8 @@ fun MPTalkScreen(
     var showConsent by remember { mutableStateOf(false) }
     /** Typed before the person allowed Ask. */
     var waitingText by remember { mutableStateOf<String?>(null) }
+    /** A start waiting for the signer's proof: a second tap, leaving or another account cancels it. */
+    var starting by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var typing by remember { mutableStateOf<String?>(null) }
     var bridge by remember { mutableStateOf<String?>(null) }
     var answer by remember { mutableStateOf(GREETING) }
@@ -166,14 +169,19 @@ fun MPTalkScreen(
             "instructions" to d.instructions, "memory" to if (d.remember) d.memory else "",
             "guide" to net.minipod.android.core.audio.TalkGuide.TEXT, "clips" to true
         )
-        scope.launch {
+        val account = pubkey
+        starting?.cancel()
+        starting = scope.launch {
             val proof = runCatching { TalkAuth.proof(TalkSession.originOf(session.bridgeUrl), "GET", signer) }.getOrNull()
+            // Only if nobody stopped it meanwhile and the same account is still in use.
+            if (!isActive || keyManager.publicKeyHex.value != account) return@launch
             session.start(proof, context, typed)
-        }
+        }.also { job -> job.invokeOnCompletion { if (starting === job) starting = null } }
     }
     fun talk() {
         haptics.medium()
         if (session.isActive) { session.stop(); return }
+        starting?.let { it.cancel(); starting = null; return }
         if (!signedIn) { onSignIn(); return }
         waitingText = null
         gate { if (consented) begin() else showConsent = true }

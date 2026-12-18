@@ -3,19 +3,24 @@
 // plays or posts it.
 import { create } from 'zustand'
 import type { Recording } from '../core/recorder'
-import { load, save } from '../core/storage'
+import { finishWipe, load, save } from '../core/storage'
 import { accounts, useAuth } from './auth'
 
 export interface Draft { id: string; duration: number; title: string; description: string; tags: string[]; createdAt: number; language?: string
   /** The account that recorded it. Drafts saved before this was kept have none, see `adopt`. */
   owner?: string }
 const KEY = 'audio_drafts'
+const ADOPTED = 'mp2.draftsOwned'
 
 export const useDrafts = create<{ drafts: Draft[] }>(() => ({ drafts: adopt(load<Draft[]>(KEY, [])) }))
 
-/** Older drafts don't say whose they are. With one account on this browser they're its own;
- *  with several they stay hidden from everyone (and go with "Delete everything"), never handed to a guess. */
+/** Older drafts don't say whose they are. Only once, the first time this version runs, do they go to
+ *  the account in this browser if it's the only one: it could already see and post every draft. After
+ *  that, or with several accounts, they stay hidden from everyone (and go with "Delete everything").
+ *  Who's still signed in later never decides whose they are. */
 function adopt(drafts: Draft[]): Draft[] {
+  if (load<boolean>(ADOPTED, false)) return drafts
+  save(ADOPTED, true)
   const all = accounts()
   if (all.length !== 1 || drafts.every(d => d.owner)) return drafts
   const fixed = drafts.map(d => d.owner ? d : { ...d, owner: all[0].pubkey })
@@ -59,7 +64,15 @@ export async function saveDraft(recording: Recording, info: { title: string; tag
   if (!owner) throw new Error('Sign in to save drafts')
   const id = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`
   await store('readwrite', s => s.put(recording.blob, id))
-  write([{ id, duration: recording.duration, description: '', createdAt: Date.now(), ...info, owner }, ...useDrafts.getState().drafts])
+  const drafts = [{ id, duration: recording.duration, description: '', createdAt: Date.now(), ...info, owner }, ...useDrafts.getState().drafts]
+  save(KEY, drafts)
+  // Saved only if the list of drafts was really written too: otherwise the recording would be left
+  // in the browser with nothing pointing to it.
+  if (!load<Draft[]>(KEY, []).some(d => d.id === id)) {
+    await store('readwrite', s => s.delete(id)).catch(() => undefined)
+    throw new Error("This browser isn't saving anything (storage is full or blocked), so the draft couldn't be kept")
+  }
+  useDrafts.setState({ drafts })
 }
 /** The audio of one of your own drafts; nothing for anyone else's. */
 export const draftBlob = (id: string): Promise<Blob | undefined> =>
@@ -74,8 +87,9 @@ async function removeDraft(id: string) {
 }
 /** One account's drafts, when it signs out and deletes its things. */
 export async function forgetDrafts(owner: string) { for (const d of useDrafts.getState().drafts) if (d.owner === owner) await removeDraft(d.id) }
-/** Every draft on this browser, whoever's. */
-export async function clearDrafts() {
+/** Every draft on this browser, whoever's. True once the drafts database is really gone; if it
+ *  isn't, a later start deletes it. */
+export async function clearDrafts(): Promise<boolean> {
   for (const d of useDrafts.getState().drafts) await removeDraft(d.id)
-  await new Promise<void>(resolve => { const r = indexedDB.deleteDatabase('AudioDraftsDB'); r.onsuccess = r.onerror = r.onblocked = () => resolve() })
+  return finishWipe(['AudioDraftsDB'])
 }

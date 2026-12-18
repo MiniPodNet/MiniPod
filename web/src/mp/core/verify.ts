@@ -25,13 +25,23 @@ function getWorker(): Worker {
   return worker
 }
 
+/** A batch the worker hasn't answered in this time counts as not verified (fails closed). */
+const JOB_TIMEOUT_MS = 10_000
+
 function flush() {
   scheduled = false
   const current = batch
   batch = []
   const id = ++job
-  jobs.set(id, ok => current.forEach((item, i) => item.done(ok[i] === true)))
-  getWorker().postMessage({ job: id, events: current.map(c => c.event) })
+  const timer = setTimeout(() => { jobs.get(id)?.([]); jobs.delete(id) }, JOB_TIMEOUT_MS)
+  jobs.set(id, ok => { clearTimeout(timer); current.forEach((item, i) => item.done(ok[i] === true)) })
+  // A browser that blocks workers (or a module that fails to load) throws here: nothing is verified,
+  // and nothing waits forever.
+  try { getWorker().postMessage({ job: id, events: current.map(c => c.event) }) } catch {
+    worker = null
+    jobs.get(id)?.([])
+    jobs.delete(id)
+  }
 }
 
 export function verify(event: NostrEvent): Promise<boolean> {

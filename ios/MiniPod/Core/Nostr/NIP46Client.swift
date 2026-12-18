@@ -435,7 +435,7 @@ final class NIP46Client: ObservableObject, EventSigner {
                 if case .string(let text) = msg { self.handleMessage(text) }
                 self.receiveLoop(on: socket)
             case .failure(let error):
-                Self.log.error("NIP-46 receive error: \(error.localizedDescription, privacy: .public)")
+                Self.log.error("NIP-46 receive error: \(error.localizedDescription, privacy: .private)")
                 // Only report disconnected once every socket has dropped.
                 self.queue.async {
                     self.sockets.removeAll { $0 === socket }
@@ -492,7 +492,7 @@ final class NIP46Client: ObservableObject, EventSigner {
         do {
             response = try JSONDecoder().decode(NIP46Response.self, from: responseData)
         } catch {
-            Self.log.error("NIP-46: response JSON decode failed — \(error.localizedDescription, privacy: .public)")
+            Self.log.error("NIP-46: response JSON decode failed — \(error.localizedDescription, privacy: .private)")
             return
         }
 

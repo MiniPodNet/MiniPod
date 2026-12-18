@@ -184,9 +184,11 @@ struct MPSettingsView: View {
         .confirmationDialog("Delete account from this device?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete all data and sign out", role: .destructive) {
                 Task {
-                    await LocalDataEraser.eraseAll(settings: settings, blockList: blockList, draftStore: draftStore,
-                                                   keyManager: keyManager, relayPool: relayPool)
-                    toastStore.show("Account deleted from this device", type: .info)
+                    let complete = await LocalDataEraser.eraseAll(settings: settings, blockList: blockList, draftStore: draftStore,
+                                                                  keyManager: keyManager, relayPool: relayPool)
+                    toastStore.show(complete ? "Account deleted from this device"
+                                    : "Account deleted, but some group chats couldn't be removed yet. MiniPod finishes the next time it opens.",
+                                    type: complete ? .info : .error)
                     dismiss()
                 }
             }
@@ -889,9 +891,12 @@ struct MPBlockedView: View {
 
 /// Removes the account and everything MiniPod keeps on this device. Used by both Settings screens.
 enum LocalDataEraser {
+    /// True when everything is gone; otherwise what's left (group chats a locked phone wouldn't let go)
+    /// is deleted at the next launch.
     @MainActor
+    @discardableResult
     static func eraseAll(settings: SettingsViewModel, blockList: BlockList, draftStore: DraftStore,
-                         keyManager: KeyManager, relayPool: RelayPool) async {
+                         keyManager: KeyManager, relayPool: RelayPool) async -> Bool {
         settings.clearPrivateAccountData()
         LegacyEcashRecovery.deleteAll()
         blockList.clearAll()
@@ -930,8 +935,9 @@ enum LocalDataEraser {
         clearTemporaryRecordings()
         UserDefaults.standard.removeObject(forKey: "net.minipod.eulaAccepted")
         // Last: closing the group chats can take a while, and nothing else should wait for it.
-        await MarmotService.shared.forgetAll()
+        let chatsGone = await MarmotService.shared.forgetAll()
         clearUserDefaults(prefixes: ["minipod.private."])   // in case a chat was saved meanwhile
+        return chatsGone
     }
 
     /// Deletes what this phone keeps for one account that has signed out: chats, the notes decrypted to

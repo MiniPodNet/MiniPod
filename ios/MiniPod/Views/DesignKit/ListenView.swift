@@ -1746,6 +1746,8 @@ struct ListenView: View {
                 AudioPlayer.pauseOthers(except: nil)
             case .play:
                 guard audioPlayer.state != .playing, audioPlayer.state != .loading else { return }
+                // Every way of playing a private note by voice goes through the same check.
+                if isPlayingPrivate, Self.onPhoneSpeaker { toastStore.show(Self.tapForPrivate, type: .info); return }
                 if audioPlayer.currentURL != nil { audioPlayer.play() } else { feedVM.play(at: feedVM.currentIndex) }
             case .next:
                 if isPlayingPrivate, inConversation {
@@ -1753,15 +1755,15 @@ struct ListenView: View {
                     playNextUnheard()
                 } else { feedVM.navigateNext() }
             case .back:
-                if isPlayingPrivate { audioPlayer.restartCurrent() } else { feedVM.navigatePrevious() }
+                if isPlayingPrivate {
+                    guard !Self.onPhoneSpeaker else { toastStore.show(Self.tapForPrivate, type: .info); return }
+                    audioPlayer.restartCurrent()
+                } else { feedVM.navigatePrevious() }
             case .messages:
                 guard keyManager.isLoggedIn, catchUpCount > 0 else { toastStore.show("No new messages", type: .info); return }
                 // A voice isn't proof of who's asking: out loud on the phone's speaker, anyone nearby
                 // would hear private notes. By voice they play on headphones, a car or a speaker you connected.
-                guard !Self.onPhoneSpeaker else {
-                    toastStore.show("Private messages play by voice only with headphones or a connected speaker. Tap to play them here.", type: .info)
-                    return
-                }
+                guard !Self.onPhoneSpeaker else { toastStore.show(Self.tapForPrivate, type: .info); return }
                 expandedPost = nil
                 showSearch = false
                 openChats()
@@ -1783,6 +1785,8 @@ struct ListenView: View {
         }
         #endif
     }
+
+    private static let tapForPrivate = "Private messages play by voice only with headphones or a connected speaker. Tap to play them here."
 
     /// Sound is coming out of the phone itself (not headphones, a car or a connected speaker).
     private static var onPhoneSpeaker: Bool {

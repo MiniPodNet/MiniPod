@@ -13,6 +13,8 @@ import timber.log.Timber
  * One place for what signing out and deleting the account remove from the phone, so the
  * Settings and Profile buttons can't drift apart. Mirrors iOS.
  */
+// Media3's cache classes are marked unstable (they may change between versions); used knowingly.
+@androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 class SessionCleaner(
     private val keyManager: KeyManager,
     private val nwcManager: NWCManager,
@@ -61,7 +63,8 @@ class SessionCleaner(
     }
 
     /** Sign-out of every account, and everything MiniPod keeps on this phone. */
-    suspend fun deleteAllLocalData() {
+    /** True when everything is gone; false when some group chats couldn't be removed. */
+    suspend fun deleteAllLocalData(): Boolean {
         nwcManager.setUri("")
         feedCache.clear()
         archive.clear()
@@ -88,6 +91,6 @@ class SessionCleaner(
                 .onFailure { Timber.w(it, "Could not clear the audio cache") }
         }
         // Last: closing the group chats can take a while, and nothing else should wait for it.
-        privateChats.forgetAll()
+        return privateChats.forgetAll()
     }
 }

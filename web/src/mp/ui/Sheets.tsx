@@ -75,7 +75,8 @@ function ZapSheet({ clip }: { clip: Clip }) {
   const close = useApp(s => s.close)
   const { name } = usePerson(clip.pubkey)
   const [busy, setBusy] = useState(false)
-  const wallet = getWallet()
+  const payer = useAuth(s => s.pubkey)
+  const wallet = getWallet(payer)
   const webln = (window as unknown as { webln?: { enable(): Promise<void>; sendPayment(i: string): Promise<unknown> } }).webln
   const send = async (sats: number) => {
     setBusy(true)
@@ -89,7 +90,7 @@ function ZapSheet({ clip }: { clip: Clip }) {
         close()
         patch(clip.id, c => ({ zapped: true, zaps: c.zaps + sats }))
         counted = true
-        if (wallet) await payWithWallet(wallet, invoice)
+        if (wallet) await payWithWallet(payer, wallet, invoice)
         else { await webln!.enable(); await webln!.sendPayment(invoice) }
         toast(`⚡ Zapped ${name} ${sats.toLocaleString()} sats!`, 'success')
       } else {

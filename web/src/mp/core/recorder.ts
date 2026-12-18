@@ -107,9 +107,10 @@ async function toWav(input: Blob): Promise<Blob> {
 export async function fromFile(file: File): Promise<Recording> {
   if (file.size > 100 * 1024 * 1024) throw new MicError('That file is too big. The limit is 100 MB.')
   if (file.type && !file.type.startsWith('audio/') && file.type !== 'video/mp4') throw new MicError("That isn't an audio file.")
-  const types: Record<string, string> = { mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', aac: 'audio/aac' }
+  const types: Record<string, string> = { mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', aac: 'audio/aac', flac: 'audio/flac', ogg: 'audio/ogg', opus: 'audio/ogg', aif: 'audio/aiff', aiff: 'audio/aiff', caf: 'audio/x-caf', amr: 'audio/amr' }
   const type = file.type || types[file.name.split('.').pop()?.toLowerCase() ?? ''] || 'audio/mpeg'
-  // Its tags (names, artwork, where and when it was made) are blanked: they'd be published with it.
+  // Its hidden details (names, artwork, where and when it was made) are removed: they'd be published
+  // with it. A kind of file that can't be cleaned is refused with a message saying so.
   const blob = new Blob([stripAudioTags(new Uint8Array(await file.arrayBuffer())) as Uint8Array<ArrayBuffer>], { type })
   const url = URL.createObjectURL(blob)
   const duration = await new Promise<number>((resolve, reject) => {

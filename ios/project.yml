@@ -11,7 +11,7 @@ settings:
     SWIFT_VERSION: "5.9"
     IPHONEOS_DEPLOYMENT_TARGET: "18.0"
     MARKETING_VERSION: "2.0.0"
-    CURRENT_PROJECT_VERSION: 16
+    CURRENT_PROJECT_VERSION: 17
     PRODUCT_BUNDLE_IDENTIFIER: net.minipod.ios
     INFOPLIST_FILE: MiniPod/Info.plist
     DEVELOPMENT_TEAM: "9AU6893FRB"
@@ -37,6 +37,8 @@ targets:
       - path: MiniPod
         excludes:
           - "**/*.md"
+      # Marmot group chats: the Swift side always, the compiled library on real iPhones only.
+      - path: Vendor/MarmotKit/MarmotKit.swift
     # NOTE: do NOT add an `info:` block here. XcodeGen would then *generate* (overwrite)
     # MiniPod/Info.plist from this file, stripping hand-maintained keys like
     # UILaunchStoryboardName / NSMicrophoneUsageDescription / UIBackgroundModes.
@@ -47,6 +49,17 @@ targets:
         INFOPLIST_FILE: MiniPod/Info.plist
         CODE_SIGN_ENTITLEMENTS: MiniPod/MiniPod.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/Frameworks"]
+        "OTHER_LDFLAGS[sdk=iphoneos*]":
+          - "$(inherited)"
+          - "$(PROJECT_DIR)/Vendor/MarmotKit/MarmotKit.xcframework/ios-arm64/libmarmot_uniffi.a"
+          - "-lc++"
+          - "-framework"
+          - "Security"
+          - "-framework"
+          - "SystemConfiguration"
+        "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos*]": "$(inherited) MARMOT"
+        "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": "$(inherited) $(PROJECT_DIR)/Vendor/MarmotKit/MarmotKit.xcframework/ios-arm64/Headers"
     dependencies:
       - package: secp256k1
     scheme: {}

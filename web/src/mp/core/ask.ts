@@ -30,10 +30,10 @@ const memoryUrlOf = (u: string) => { const x = new URL(u); return `${x.protocol 
 const toHex = (b: ArrayBuffer) => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('')
 
 /** NIP-98 sign-in proof: names the address, works once, for a minute. */
-export async function proof(url: string, method: string, body?: Uint8Array): Promise<string> {
+export async function proof(url: string, method: string, body?: Uint8Array, signWith: typeof sign = sign): Promise<string> {
   const tags = [['u', url], ['method', method]]
   if (body) tags.push(['payload', toHex(await crypto.subtle.digest('SHA-256', body as BufferSource))])
-  const event = await sign({ kind: 27235, tags, content: '' })
+  const event = await signWith({ kind: 27235, tags, content: '' })
   return btoa(unescape(encodeURIComponent(JSON.stringify(event))))
 }
 
@@ -94,7 +94,11 @@ async function learn(transcript: { role: string; text: string }[], pk: string) {
     if (!r.ok) return
     const memory = (await r.json() as { memory?: string }).memory
     if (me() !== pk) return
-    if (typeof memory === 'string' && memory !== m.memory && loadMemory().remember) await saveMemory({ ...loadMemory(), memory })
+    // Only onto the memory this was worked out from: if it was edited, forgotten or turned off
+    // meanwhile, that wins and this answer is dropped.
+    const now = loadMemory()
+    if (now.updated !== m.updated || !now.remember) return
+    if (typeof memory === 'string' && memory !== m.memory) await saveMemory({ ...now, memory })
   } catch { /* the memory stays as it was */ }
 }
 
@@ -163,23 +167,36 @@ export async function startAsk(typed?: string) {
     if (mine !== attempt) return
     return set({ phase: 'failed', error: 'Allow the microphone to talk.' })
   }
-  await syncMemory()
-  const m = loadMemory()
-  // The proof goes as a WebSocket protocol, not in the address, so it can't end up in a server log.
-  let protocols: string[] = []
-  try { protocols = ['nostr.' + (await proof(originOf(bridgeUrl()), 'GET')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')] } catch { /* the bridge will say */ }
-  if (mine !== attempt) return
-  const ws = new WebSocket(bridgeUrl(), protocols)
-  socket = ws
-  ws.onopen = () => ws.send(JSON.stringify({ minipod: { instructions: m.instructions, memory: m.remember ? m.memory : '', guide: GUIDE, clips: true } }))
-  ws.onmessage = e => { if (socket === ws) void handle(String(e.data)) }
-  ws.onerror = () => {
-    if (socket !== ws || !isActive()) return
-    stopAudio(); socket = null
-    set({ phase: 'failed', error: "Can't reach Ask right now. Check your connection and try again." })
-    finish()
+  // Anything that goes wrong from here on turns the microphone off again and says so.
+  try {
+    await syncMemory()
+    if (mine !== attempt) return
+    // The account changed while this was starting: nothing of the new one's goes to this conversation.
+    if (me() !== talker) throw new Error('The account changed')
+    const m = loadMemory()
+    // The proof goes as a WebSocket protocol, not in the address, so it can't end up in a server log.
+    let protocols: string[] = []
+    try { protocols = ['nostr.' + (await proof(originOf(bridgeUrl()), 'GET')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')] } catch { /* the bridge will say */ }
+    if (mine !== attempt) return
+    if (me() !== talker) throw new Error('The account changed')
+    const ws = new WebSocket(bridgeUrl(), protocols)
+    socket = ws
+    ws.onopen = () => ws.send(JSON.stringify({ minipod: { instructions: m.instructions, memory: m.remember ? m.memory : '', guide: GUIDE, clips: true } }))
+    ws.onmessage = e => { if (socket === ws) void handle(String(e.data)) }
+    ws.onerror = () => {
+      if (socket !== ws || !isActive()) return
+      stopAudio(); socket = null
+      set({ phase: 'failed', error: "Can't reach Ask right now. Check your connection and try again." })
+      finish()
+    }
+    ws.onclose = () => { if (socket === ws && isActive()) { stopAudio(); socket = null; set({ phase: 'idle' }); finish() } }
+  } catch {
+    if (mine !== attempt) return
+    stopAudio()
+    try { socket?.close(1000) } catch { /* already closed */ }
+    socket = null
+    set({ phase: 'failed', error: "Ask couldn't start. Try again." })
   }
-  ws.onclose = () => { if (socket === ws && isActive()) { stopAudio(); socket = null; set({ phase: 'idle' }); finish() } }
 }
 
 export function stopAsk() {
@@ -216,7 +233,11 @@ async function handle(text: string) {
       if (first) { set({ heard: '' }); sendText(first) }
       return
     }
-    try { startMic(); set({ phase: 'listening' }); checkMic(1) } catch { set({ phase: 'failed', error: "The microphone couldn't start." }) }
+    try { startMic(); set({ phase: 'listening' }); checkMic(1) } catch {
+      stopAudio(); socket?.close(1000); socket = null
+      set({ phase: 'failed', error: "The microphone couldn't start." })
+      finish()
+    }
     return
   }
   if (json.toolCall?.functionCalls) {

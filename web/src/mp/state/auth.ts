@@ -43,25 +43,39 @@ interface Auth {
   pubkey: string
   backedUp: boolean
   signIn: (login: Omit<Login, 'id' | 'createdAt'>, signer?: RemoteSigner) => void
-  signOut: () => Promise<boolean>
-  /** Makes another account on this device the one in use. */
+  /** 'another' when another account on this device took over, 'none' when none is left, 'failed' when
+   *  the browser wouldn't save the change (this window lets go of the account anyway). */
+  signOut: () => Promise<'another' | 'none' | 'failed'>
+  /** Makes another account on this device the one in use. False when it isn't here; throws when the
+   *  browser won't save the change, which would bring the other account back on the next start. */
   switchTo: (pubkey: string) => boolean
   markBackedUp: () => void
 }
 
 const initial = read()[0] ?? null
 
-// Each account keeps its own wallet and Lightning address. The ones in use are moved aside
-// under the old account's key on a switch, and the new account's come back.
+// Each account keeps its own wallet and Lightning address under keys ending in its public key, so a
+// window only ever reads the wallet of the account it shows (see core/zap.ts). Before that, the one in
+// use sat in a shared slot; it belonged to the account that was in use, and moves to it once.
 const WALLET = ['sharp.nwcURI', 'sharp.lightningAddress']
-function swapWallet(old: string, next: string, removed: boolean) {
-  if (!old || old === next) return
-  for (const k of WALLET) {
-    if (removed) localStorage.removeItem(`${k}.${old}`)
-    else saveText(`${k}.${old}`, loadText(k))
-    saveText(k, next ? loadText(`${k}.${next}`) : '')
-  }
+for (const k of WALLET) {
+  const shared = loadText(k)
+  if (!shared) continue
+  if (initial && !loadText(`${k}.${initial.pubkey}`)) saveText(`${k}.${initial.pubkey}`, shared)
+  if (!initial || loadText(`${k}.${initial.pubkey}`)) saveText(k, '')
 }
+const forgetWallet = (pk: string) => { for (const k of WALLET) saveText(`${k}.${pk}`, '') }
+
+/** Whether the account is still kept in this browser: another window may have signed it out. */
+const stillHere = (l: Login) => read().some(x => x.id === l.id)
+
+// Another window signed this account out or deleted everything: this one lets go of it too, keys
+// held in memory and all, by starting afresh.
+if (typeof window !== 'undefined') window.addEventListener('storage', e => {
+  if (e.key !== KEY && e.key !== null) return
+  const l = useAuth.getState().login
+  if (l && !stillHere(l)) window.location.reload()
+})
 const isBackedUp = (l: Login | null) => !l?.generated || load<string[]>(COPIED_KEY, []).includes(l.pubkey)
 
 export const useAuth = create<Auth>((set, get) => ({
@@ -81,7 +95,6 @@ export const useAuth = create<Auth>((set, get) => ({
     }
     remote?.close()
     remote = signer ?? null
-    swapWallet(get().pubkey, login.pubkey, false)
     set({ login, pubkey: login.pubkey, backedUp: isBackedUp(login) })
   },
   signOut: async () => {
@@ -89,21 +102,27 @@ export const useAuth = create<Auth>((set, get) => ({
     if (current?.type === 'bunker') { const s = remote; remote = null; void s?.end() }
     const rest = read().filter(l => l.id !== current?.id)
     save(KEY, rest)
-    const next = rest[0] ?? null
     if (current?.type !== 'bunker') remote?.close()
     remote = null
-    swapWallet(current?.pubkey ?? '', next?.pubkey ?? '', true)
+    if (current) forgetWallet(current.pubkey)
+    // If the browser wouldn't write the shorter list, the account would open again on the next
+    // start. This window still lets go of it, takes no other account, and says so.
+    if (current && stillHere(current)) {
+      set({ login: null, pubkey: '', backedUp: true })
+      return 'failed'
+    }
+    const next = rest[0] ?? null
     set({ login: next, pubkey: next?.pubkey ?? '', backedUp: isBackedUp(next) })
-    return !!next
+    return next ? 'another' : 'none'
   },
   switchTo: (pubkey) => {
     const target = read().find(l => l.pubkey === pubkey)
     if (!target || pubkey === get().pubkey) return !!target
+    save(KEY, [target, ...read().filter(l => l.pubkey !== pubkey)])
+    if (read()[0]?.pubkey !== pubkey) throw new Error("This browser isn't saving changes (storage is full or blocked), so the switch wouldn't last. Free some space, then try again.")
     // A signer app's session is only let go here, not ended, so switching back still works.
     remote?.close()
     remote = null
-    swapWallet(get().pubkey, pubkey, false)
-    save(KEY, [target, ...read().filter(l => l.pubkey !== pubkey)])
     set({ login: target, pubkey, backedUp: isBackedUp(target) })
     return true
   },
@@ -127,6 +146,13 @@ export function myNsec(): string | null {
 }
 export const mySecret = () => { const n = myNsec(); return n ? nsecHex(n) : null }
 
+/** Checked again each time the key is used, in case another window signed out while this one slept. */
+function ensureHere(login: Login) {
+  if (stillHere(login)) return
+  window.location.reload()
+  throw new Error('This account was signed out in another window')
+}
+
 function remoteSigner(login: Login): RemoteSigner {
   if (!remote) {
     const d = login.data as { bunkerPubkey: string; clientNsec: string; relays: string[] }
@@ -139,6 +165,7 @@ function remoteSigner(login: Login): RemoteSigner {
 export async function encrypt44(peer: string, text: string): Promise<string> {
   const { login } = useAuth.getState()
   if (!login) throw new Error('Sign in first')
+  ensureHere(login)
   if (login.type === 'nsec') return nip44.encrypt(text, nip44.getConversationKey(nsecHex((login.data as { nsec: string }).nsec), peer))
   if (login.type === 'extension') {
     const ext = extension()
@@ -151,6 +178,7 @@ export async function encrypt44(peer: string, text: string): Promise<string> {
 export async function decrypt44(peer: string, text: string): Promise<string> {
   const { login } = useAuth.getState()
   if (!login) throw new Error('Sign in first')
+  ensureHere(login)
   if (login.type === 'nsec') return nip44.decrypt(text, nip44.getConversationKey(nsecHex((login.data as { nsec: string }).nsec), peer))
   if (login.type === 'extension') {
     const ext = extension()
@@ -163,6 +191,7 @@ export async function decrypt44(peer: string, text: string): Promise<string> {
 export async function sign(t: Template): Promise<NostrEvent> {
   const { login } = useAuth.getState()
   if (!login) throw new Error('Sign in first')
+  ensureHere(login)
   const template = { kind: t.kind, created_at: t.created_at ?? now(), tags: t.tags, content: t.content }
   let event: NostrEvent
   if (login.type === 'nsec') {

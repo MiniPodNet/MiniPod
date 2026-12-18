@@ -4,8 +4,8 @@ import * as nip49 from 'nostr-tools/nip49'
 import { AudioLines, Ban, ChevronRight, CircleMinus, Code, Copy, Download, EyeOff, Eye, FileText, Hand, Info, KeyRound, LogOut, RadioTower, Shield, Trash2, X, Zap, type LucideIcon } from 'lucide-react'
 import { isAllowedRelay, normalizeRelay, shortNpub } from '../core/nostr'
 import { DEFAULT_RELAYS, getRelays, pool, setRelays } from '../core/relays'
-import { IdStore, loadText, saveText } from '../core/storage'
-import { getWallet, parseWallet, setWallet } from '../core/zap'
+import { IdStore } from '../core/storage'
+import { getLightningAddress, getWallet, parseWallet, setLightningAddress, setWallet } from '../core/zap'
 import { feedPlayer, sidePlayer } from '../core/player'
 import { openSheet, STYLES, toast, useApp } from '../state/app'
 import { myNsec, mySecret, useAuth } from '../state/auth'
@@ -16,7 +16,7 @@ import { clearArchive } from '../state/source'
 import { Avatar, copy, cx, Mark, Note, Spinner, Switch } from './kit'
 import { loadMemory, saveMemory, syncMemory } from '../core/ask'
 import { wipeMarmot } from '../core/marmot'
-import { forgetAccount } from '../state/chats'
+import { forgetAccount, forgetMessages } from '../state/chats'
 import { PUSH_TEXT, turnOffPush, turnOnPush, usePush } from '../core/push'
 import { LEGAL, type LegalPage } from './legal'
 import { Legal } from './LegalPage'
@@ -63,14 +63,15 @@ function Main({ go }: { go: (p: Page) => void }) {
   const { pubkey, login, backedUp, signOut } = useAuth()
   const relays = useConnected()
   useList(blocked)
-  const wallet = getWallet() ? 'Connected' : loadText('sharp.lightningAddress') || 'Not connected'
+  const wallet = getWallet(pubkey) ? 'Connected' : getLightningAddress(pubkey) || 'Not connected'
 
   const leave = async (forget: boolean) => {
-    setWallet('')
     if (usePush.getState().on) await turnOffPush()
-    const another = await signOut()
+    const result = await signOut()
     if (forget) await forgetAccount(pubkey)
-    toast(another ? 'Signed out. Switched to your other account' : 'Signed out')
+    else forgetMessages(pubkey)
+    if (result === 'failed') toast("Signed out of this window, but this browser wouldn't save the change, so the account would open again next time. Close other MiniPod tabs or free some space, then sign out again.", 'error')
+    else toast(result === 'another' ? 'Signed out. Switched to your other account' : 'Signed out')
     useApp.getState().closeAll(); useApp.getState().setTab('listen')
   }
   const askSignOut = () => openSheet({
@@ -78,7 +79,7 @@ function Main({ go }: { go: (p: Page) => void }) {
     message: (login?.type === 'bunker' ? 'You can sign back in with your remote signer.' : login?.type === 'extension' ? 'You can sign back in with your browser extension.'
       : !backedUp ? "You haven't backed up your key. It will be removed from this browser, and without a copy this account is lost for good. Open Account key first."
         : "Your private key will be removed from this browser. Make sure you still have your copy, or you won't be able to sign back in.")
-      + ' Your chats and drafts stay in this browser unless you delete them too. Some private chats are only kept here and can\'t come back once deleted.',
+      + ' Your drafts and group chats stay in this browser unless you delete them too; direct chats load again from relays when you sign back in. Some group chats are only kept here and can\'t come back once deleted.',
     actions: [
       { label: 'Sign out', run: () => void leave(false) },
       { label: 'Sign out and delete chats', destructive: true, run: () => void leave(true) },
@@ -141,17 +142,24 @@ function Notifications() {
 async function eraseAll() {
   feedPlayer.stop()
   sidePlayer.stop()
-  await clearDrafts().catch(() => undefined)
+  const draftsGone = await clearDrafts().catch(() => false)
   // Takes this browser off MiniPod's notification list, while there's still an account to ask with.
   if ('Notification' in window && Notification.permission === 'granted') await turnOffPush().catch(() => undefined)
   // At most once per account; if the browser won't write, the keys are removed below anyway.
   for (let i = 0; i < 50 && useAuth.getState().pubkey; i++) await useAuth.getState().signOut()
-  setWallet('')
   IdStore.wipeAll()
   clearArchive()
-  await wipeMarmot()
-  try { for (const k of Object.keys(localStorage)) if (k !== 'mp2.wipe' && /^(mp2\.|sharp\.|minipod\.|nostr_|audio_drafts|mp\.)/.test(k)) localStorage.removeItem(k) } catch { /* private mode */ }
+  const chatsGone = await wipeMarmot()
+  // Kept: databases still to delete, and notification removals the server hasn't confirmed yet.
+  const keep = (k: string) => k === 'mp2.wipe' || k === 'mp2.push.pendingOff'
+  try { for (const k of Object.keys(localStorage)) if (!keep(k) && /^(mp2\.|sharp\.|minipod\.|nostr_|audio_drafts|mp\.)/.test(k)) localStorage.removeItem(k) } catch { /* private mode */ }
   try { for (const k of await caches.keys()) if (k.includes('audio')) await caches.delete(k) } catch { /* not supported */ }
+  // Checked, not assumed: no keys or saved items may be left, and every database must be gone.
+  let left = false
+  try { left = Object.keys(localStorage).some(k => !keep(k) && /^(mp2\.|sharp\.|minipod\.|nostr_|audio_drafts|mp\.)/.test(k)) } catch { /* private mode */ }
+  if (left || !draftsGone || !chatsGone) {
+    alert("Not everything could be deleted yet: another MiniPod tab may still be open, or this browser is blocking changes. Close every other MiniPod tab; what's left is deleted the next time MiniPod opens. You can also clear this site's data in your browser settings.")
+  }
   // A fresh start, so nothing kept in memory is written back.
   window.location.replace('/')
 }
@@ -226,14 +234,14 @@ function Backup() {
 
 function Wallet() {
   const [uri, setUri] = useState('')
-  const [on, setOn] = useState(!!getWallet())
   const { pubkey } = useAuth()
+  const [on, setOn] = useState(!!getWallet(pubkey))
   const { profile } = usePerson(pubkey)
-  const [address, setAddress] = useState(profile?.lightning ?? loadText('sharp.lightningAddress'))
+  const [address, setAddress] = useState(profile?.lightning ?? getLightningAddress(pubkey))
   const [saving, setSaving] = useState(false)
   const connect = () => {
     if (!parseWallet(uri)) return toast("That isn't a wallet connection link", 'error')
-    setWallet(uri)
+    setWallet(uri, pubkey)
     setUri('')
     setOn(true)
     toast('Wallet connected', 'success')
@@ -245,7 +253,7 @@ function Wallet() {
     const ok = await updateProfile({ lud16: a || undefined }).catch(() => false)
     setSaving(false)
     if (!ok) return toast("Couldn't update your profile, so nothing was changed. Try again", 'error')
-    saveText('sharp.lightningAddress', a)
+    setLightningAddress(a, pubkey)
     toast(a ? 'Address saved to your profile' : 'Address removed', 'success')
   }
   return (
@@ -253,7 +261,7 @@ function Wallet() {
       <Box title="Send tips" detail="Connect a Lightning wallet with Nostr Wallet Connect (Alby, Primal, Coinos and others) to zap clips.">
         {on ? <>
           <div className="row" style={{ gap: 10, fontWeight: 600 }}><span style={{ width: 10, height: 10, borderRadius: 5, background: 'var(--ok)' }} /> Wallet connected</div>
-          <button type="button" className="btn glass press bad" style={{ minHeight: 48 }} onClick={() => { setWallet(''); setOn(false); toast('Wallet disconnected') }}><X size={17} /> Disconnect</button>
+          <button type="button" className="btn glass press bad" style={{ minHeight: 48 }} onClick={() => { setWallet('', pubkey); setOn(false); toast('Wallet disconnected') }}><X size={17} /> Disconnect</button>
         </> : <form className="stack" style={{ gap: 12 }} onSubmit={e => { e.preventDefault(); connect() }}>
           <div className="field"><input type="password" autoComplete="off" value={uri} onChange={e => setUri(e.target.value)} placeholder="nostr+walletconnect://…" aria-label="Wallet connection link" data-1p-ignore /></div>
           <button type="submit" className="btn main press" style={{ minHeight: 48, fontSize: 16 }} disabled={!uri.trim()}>Connect</button>

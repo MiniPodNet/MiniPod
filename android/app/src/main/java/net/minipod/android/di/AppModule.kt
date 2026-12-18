@@ -107,6 +107,101 @@ val appModule = module {
         }
     }
 
+    media3()
+    // Blossom layer (BUD-03 server discovery + SHA-256 race+verify) — kept registered for
+    // future use; not currently wired into the playback path.
+    single { BlobCache(androidContext()) }
+    single { BlossomServerList(relayPool = get()) }
+    single { BlobResolver(httpClient = get(), cache = get(), serverList = get()) }
+    single { BlossomUploader(gson = get()) }
+    single { net.minipod.android.core.services.PrivateMessageService(get(), get(), get(), get(), androidContext().cacheDir) }
+    single { net.minipod.android.core.services.MarmotService(androidContext(), get(), get()) }
+    single { net.minipod.android.presentation.mp.PrivateChatStore(androidContext(), get(), get(), get(), get()) }
+
+    single {
+        val context = androidContext()
+        AudioPlayer(exoPlayer = get(), prefetcher = get(), blobResolver = get()) {
+            net.minipod.android.core.audio.PlaybackService.connect(context)
+        }
+    }
+    single { net.minipod.android.core.audio.SessionPlayer(get(), get()) }
+    // Small players for replies, previews and drafts, so the feed keeps its place.
+    factory(org.koin.core.qualifier.named("aux")) {
+        AudioPlayer(
+            ExoPlayer.Builder(androidContext())
+                .setAudioAttributes(
+                    androidx.media3.common.AudioAttributes.Builder()
+                        .setUsage(androidx.media3.common.C.USAGE_MEDIA)
+                        .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_SPEECH).build(),
+                    true
+                )
+                .setHandleAudioBecomingNoisy(true)
+                .build()
+        )
+    }
+    single { AudioRecorder() }
+
+    // Reads eCash left by earlier versions so the user can export it (no wallet logic).
+    single { LegacyEcashRecovery(keystore = get(), gson = get()) }
+
+    // Services
+    single { DraftStore(androidContext(), get(), get()) }
+    single { GlobalArchive(androidContext(), gson = get()) }
+    single { FeedService(get(), get()) }
+    single { ReactionsService(get(), get()) }
+    single {
+        BlockList(
+            androidContext().getSharedPreferences("minipod_block", android.content.Context.MODE_PRIVATE)
+        )
+    }
+    single {
+        MiniPicksListenHistory(
+            prefs = androidContext().getSharedPreferences("minipod_minipicks_listened", android.content.Context.MODE_PRIVATE),
+            gson = get()
+        )
+    }
+
+    // Feed data layer — UI must talk to this, not to RelayPool / HTTP directly.
+    single { FeedDiskCache(androidContext(), gson = get()) }
+    single { net.minipod.android.core.auth.SessionCleaner(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), androidContext(), get()) }
+    single { FeedSource(get(), get(), get(), get(), get(), get(), get()) }
+    single {
+        ProfileService(
+            relayPool = get(),
+            prefs = androidContext().getSharedPreferences("minipod_profiles", android.content.Context.MODE_PRIVATE),
+            gson = get()
+        )
+    }
+
+    // ViewModels
+    viewModel { AuthViewModel(get(), get(), get()) }
+    viewModel { ProfileViewModel(get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { FeedViewModel(androidContext(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { RecordingViewModel(get(), get(), get(), get(), get()) }
+    viewModel {
+        SearchViewModel(
+            mainRelayPool = get(),
+            audioPlayer = get(),
+            okHttpClient = get(),
+            gson = get(),
+            profileCachePrefs = androidContext().getSharedPreferences(
+                "minipod_profiles",
+                android.content.Context.MODE_PRIVATE
+            )
+        )
+    }
+    viewModel {
+        SettingsViewModel(
+            relayPool = get(),
+            prefs = androidContext().getSharedPreferences("minipod_settings_v2", android.content.Context.MODE_PRIVATE)
+        )
+    }
+}
+
+/** The audio player and its disk cache. */
+// Media3's cache classes are marked unstable (they may change between versions); used knowingly.
+@androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+private fun org.koin.core.module.Module.media3() {
     // Media3 disk cache for streamed audio. MUST be a process-wide singleton: SimpleCache
     // throws "Another SimpleCache instance uses the folder" if two instances ever open the
     // same directory — that crash is what broke the first caching attempt. Koin `single`
@@ -196,93 +291,5 @@ val appModule = module {
         }
 
         player
-    }
-    // Blossom layer (BUD-03 server discovery + SHA-256 race+verify) — kept registered for
-    // future use; not currently wired into the playback path.
-    single { BlobCache(androidContext()) }
-    single { BlossomServerList(relayPool = get()) }
-    single { BlobResolver(httpClient = get(), cache = get(), serverList = get()) }
-    single { BlossomUploader(gson = get()) }
-    single { net.minipod.android.core.services.PrivateMessageService(get(), get(), get(), get(), androidContext().cacheDir) }
-    single { net.minipod.android.core.services.MarmotService(androidContext(), get(), get()) }
-    single { net.minipod.android.presentation.mp.PrivateChatStore(androidContext(), get(), get(), get(), get()) }
-
-    single {
-        val context = androidContext()
-        AudioPlayer(exoPlayer = get(), prefetcher = get(), blobResolver = get()) {
-            net.minipod.android.core.audio.PlaybackService.connect(context)
-        }
-    }
-    single { net.minipod.android.core.audio.SessionPlayer(get(), get()) }
-    // Small players for replies, previews and drafts, so the feed keeps its place.
-    factory(org.koin.core.qualifier.named("aux")) {
-        AudioPlayer(
-            ExoPlayer.Builder(androidContext())
-                .setAudioAttributes(
-                    androidx.media3.common.AudioAttributes.Builder()
-                        .setUsage(androidx.media3.common.C.USAGE_MEDIA)
-                        .setContentType(androidx.media3.common.C.AUDIO_CONTENT_TYPE_SPEECH).build(),
-                    true
-                )
-                .setHandleAudioBecomingNoisy(true)
-                .build()
-        )
-    }
-    single { AudioRecorder() }
-
-    // Reads eCash left by earlier versions so the user can export it (no wallet logic).
-    single { LegacyEcashRecovery(keystore = get(), gson = get()) }
-
-    // Services
-    single { DraftStore(androidContext(), get(), get()) }
-    single { GlobalArchive(androidContext(), gson = get()) }
-    single { FeedService(get(), get()) }
-    single { ReactionsService(get(), get()) }
-    single {
-        BlockList(
-            androidContext().getSharedPreferences("minipod_block", android.content.Context.MODE_PRIVATE)
-        )
-    }
-    single {
-        MiniPicksListenHistory(
-            prefs = androidContext().getSharedPreferences("minipod_minipicks_listened", android.content.Context.MODE_PRIVATE),
-            gson = get()
-        )
-    }
-
-    // Feed data layer — UI must talk to this, not to RelayPool / HTTP directly.
-    single { FeedDiskCache(androidContext(), gson = get()) }
-    single { net.minipod.android.core.auth.SessionCleaner(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), androidContext(), get()) }
-    single { FeedSource(get(), get(), get(), get(), get(), get(), get()) }
-    single {
-        ProfileService(
-            relayPool = get(),
-            prefs = androidContext().getSharedPreferences("minipod_profiles", android.content.Context.MODE_PRIVATE),
-            gson = get()
-        )
-    }
-
-    // ViewModels
-    viewModel { AuthViewModel(get(), get(), get()) }
-    viewModel { ProfileViewModel(get(), get(), get(), get(), get(), get(), get()) }
-    viewModel { FeedViewModel(androidContext(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-    viewModel { RecordingViewModel(get(), get(), get(), get(), get()) }
-    viewModel {
-        SearchViewModel(
-            mainRelayPool = get(),
-            audioPlayer = get(),
-            okHttpClient = get(),
-            gson = get(),
-            profileCachePrefs = androidContext().getSharedPreferences(
-                "minipod_profiles",
-                android.content.Context.MODE_PRIVATE
-            )
-        )
-    }
-    viewModel {
-        SettingsViewModel(
-            relayPool = get(),
-            prefs = androidContext().getSharedPreferences("minipod_settings_v2", android.content.Context.MODE_PRIVATE)
-        )
     }
 }

@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import net.minipod.android.MainActivity
@@ -101,9 +102,10 @@ object PushNotifications {
         signer = newSigner
         if (old != null && old.publicKeyHex != newSigner?.publicKeyHex && registeredFor == old.publicKeyHex) {
             registeredFor = null
-            scope.launch { currentToken()?.let { remove(it, old) } }
+            // Only the old account's sign-up: if this one signs up meanwhile, the server keeps it.
+            scope.launch { inOrder { currentToken()?.let { remove(it, old, account = old.publicKeyHex) } } }
         }
-        if (newSigner != null) scope.launch { retryRemovals(newSigner) }
+        if (newSigner != null) scope.launch { inOrder { retryRemovals(newSigner) } }
         if (enabled && newSigner != null) scope.launch { register() }
     }
 
@@ -130,7 +132,7 @@ object PushNotifications {
         registeredFor = null
         scope.launch {
             val token = currentToken()
-            if (token != null) { if (s != null) remove(token, s) else addPendingOff(token) }
+            if (token != null) inOrder { if (s != null) remove(token, s) else addPendingOff(token) }
             runCatching { FirebaseMessaging.getInstance().deleteToken().await() }
             runCatching { FirebaseMessaging.getInstance().isAutoInitEnabled = false }
         }
@@ -146,10 +148,17 @@ object PushNotifications {
         prefs.edit().putString(PENDING_OFF_KEY, (pendingOff() - token).joinToString("\n")).apply()
     }
 
-    /** Removal that survives a lost connection: kept until the server confirms it. */
-    private suspend fun remove(token: String, signer: EventSigner) {
-        addPendingOff(token)
-        if (post("/push/unregister", JSONObject().put("token", token), signer)) dropPendingOff(token)
+    /** Sign-ups and removals go to the server one at a time, in the order they were made, so a slow
+     *  one can never land after the one that replaced it. */
+    private val serverQueue = kotlinx.coroutines.sync.Mutex()
+    private suspend fun <T> inOrder(work: suspend () -> T): T = serverQueue.withLock { work() }
+
+    /** Removal that survives a lost connection: kept until the server confirms it. With [account],
+     *  only that account's sign-up is removed (after a switch); without, whatever this phone has. */
+    private suspend fun remove(token: String, signer: EventSigner, account: String? = null) {
+        if (account == null) addPendingOff(token)
+        val body = JSONObject().put("token", token).also { if (account != null) it.put("pubkey", account) }
+        if (post("/push/unregister", body, signer) && account == null) dropPendingOff(token)
     }
 
     private suspend fun retryRemovals(signer: EventSigner) {
@@ -163,12 +172,15 @@ object PushNotifications {
 
     /** Also called by the messaging service when Google gives this phone a new token. */
     suspend fun register(token: String? = null) {
-        val s = signer ?: return
-        if (!enabled) return
         val t = token ?: currentToken() ?: return
-        dropPendingOff(t)
-        val ok = post("/push/register", JSONObject().put("platform", "android").put("token", t).put("env", "production"), s)
-        if (ok) registeredFor = s.publicKeyHex
+        inOrder {
+            // Turned off, or signed out, while waiting its turn: not signed up.
+            val s = signer ?: return@inOrder
+            if (!enabled) return@inOrder
+            dropPendingOff(t)
+            val ok = post("/push/register", JSONObject().put("platform", "android").put("token", t).put("env", "production"), s)
+            if (ok && signer?.publicKeyHex == s.publicKeyHex) registeredFor = s.publicKeyHex
+        }
     }
 
     // Every note a person sends also goes to their own inbox, and the server can't tell that copy
@@ -243,7 +255,10 @@ object PushNotifications {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify(1059, notification) }
+        // Android 13 and later ask the person first; without their yes nothing is shown.
+        val allowed = android.os.Build.VERSION.SDK_INT < 33 || androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (allowed) runCatching { NotificationManagerCompat.from(context).notify(1059, notification) }
         newNote.value++
     }
 }

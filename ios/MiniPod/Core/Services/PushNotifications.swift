@@ -55,7 +55,8 @@ final class PushNotifications: NSObject, ObservableObject, UNUserNotificationCen
         signer = newSigner
         if let old, old.publicKey != newSigner?.publicKey, let token, registeredFor == old.publicKey {
             registeredFor = nil
-            remove(token, signer: old)
+            // Only the old account's sign-up: if this one signs up meanwhile, the server keeps it.
+            remove(token, signer: old, account: old.publicKey)
         }
         if let newSigner { retryRemovals(signer: newSigner) }
         guard enabled, newSigner != nil else { return }
@@ -84,11 +85,25 @@ final class PushNotifications: NSObject, ObservableObject, UNUserNotificationCen
         }
     }
 
-    /// Removal that survives a lost connection: kept until the server confirms it.
-    private func remove(_ token: String, signer: EventSigner) {
-        Self.addPendingOff(token)
-        Task {
-            if await Self.post("/push/unregister", ["token": token], signer: signer) { Self.dropPendingOff(token) }
+    /// Sign-ups and removals go to the server one at a time, in the order they were made, so a
+    /// slow one can never land after the one that replaced it.
+    private var serverQueue: Task<Void, Never>?
+    private func inOrder(_ work: @escaping @MainActor () async -> Void) {
+        let before = serverQueue
+        serverQueue = Task { @MainActor in
+            await before?.value
+            await work()
+        }
+    }
+
+    /// Removal that survives a lost connection: kept until the server confirms it. With `account`,
+    /// only that account's sign-up is removed (after a switch); without, whatever this phone has.
+    private func remove(_ token: String, signer: EventSigner, account: String? = nil) {
+        if account == nil { Self.addPendingOff(token) }
+        var body = ["token": token]
+        if let account { body["pubkey"] = account }
+        inOrder {
+            if await Self.post("/push/unregister", body, signer: signer), account == nil { Self.dropPendingOff(token) }
         }
     }
 
@@ -138,7 +153,9 @@ final class PushNotifications: NSObject, ObservableObject, UNUserNotificationCen
         token = hex
         guard enabled, let signer else { return }
         let me = signer.publicKey
-        Task {
+        inOrder { [self] in
+            // Turned off, or another account took over, while waiting its turn: not signed up.
+            guard enabled, self.signer?.publicKey == me else { return }
             #if DEBUG
             let env = "sandbox"
             #else

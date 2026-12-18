@@ -127,7 +127,8 @@ final class ContactListManager: ObservableObject {
     }
 
     func isFollowingPrivately(_ pubkey: String) -> Bool {
-        privateFollows.contains(pubkey)
+        // Only when they really are off the public list: someone on both is followed publicly.
+        privateFollows.contains(pubkey) && !publicFollows.contains(pubkey)
     }
 
     // MARK: - Load
@@ -306,7 +307,8 @@ final class ContactListManager: ObservableObject {
             content: content
         )
         guard let event = try? await signer.sign(event: unsigned), isCurrent(account) else { return false }
-        relayPool.publish(event: event)
+        // Counted only once a relay has kept it, so the lock never shows for a list nobody has.
+        guard await relayPool.publishConfirmed(event: event), isCurrent(account) else { return false }
         privateFollows = people
         privateListAt = at
         UserDefaults.standard.set(Array(people), forKey: privateCacheKey(for: account))
@@ -336,7 +338,7 @@ final class ContactListManager: ObservableObject {
             content: preservedContent
         )
         guard let event = try? await signer.sign(event: unsigned), isCurrent(account) else { return false }
-        relayPool.publish(event: event)
+        guard await relayPool.publishConfirmed(event: event), isCurrent(account) else { return false }
         publicFollows = people
         publicListAt = at
         saveToCache(people, for: account)

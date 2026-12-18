@@ -20,17 +20,23 @@ final class DraftStore: ObservableObject {
         load()
     }
 
-    /// Called whenever the account in use changes. Older drafts don't say whose they are: with one
-    /// account on this phone they're its own; with several they stay hidden from everyone (and go
-    /// with "Delete everything"), never handed to a guess.
+    /// Called whenever the account in use changes. Older drafts don't say whose they are. Only once,
+    /// the first time this version runs, do they go to the account on this phone if it's the only one:
+    /// it could already see and post every draft. After that, or with several accounts, they stay
+    /// hidden from everyone (and go with "Delete everything"). Who's still signed in later never
+    /// decides whose they are.
     func use(account: String, accountsOnPhone: [String]) {
         owner = account
-        if accountsOnPhone.count == 1, all.contains(where: { $0.owner == nil }) {
-            all = all.map { var d = $0; if d.owner == nil { d.owner = accountsOnPhone[0] }; return d }
-            persist()
+        if !accountsOnPhone.isEmpty, !UserDefaults.standard.bool(forKey: Self.adoptedKey) {
+            UserDefaults.standard.set(true, forKey: Self.adoptedKey)
+            if accountsOnPhone.count == 1, all.contains(where: { $0.owner == nil }) {
+                all = all.map { var d = $0; if d.owner == nil { d.owner = accountsOnPhone[0] }; return d }
+                try? persist()
+            }
         }
         show()
     }
+    private static let adoptedKey = "minipod.drafts.owned"
 
     /// A draft the person chose to post: New clip opens with it. Only ever one of their own.
     @Published private(set) var posting: DraftPost?
@@ -75,7 +81,13 @@ final class DraftStore: ObservableObject {
             owner: owner
         )
         all.insert(draft, at: 0)
-        persist()
+        // Saved only if the list of drafts was really written too: otherwise the recording would be
+        // left on the phone with nothing pointing to it.
+        do { try persist() } catch {
+            all.removeAll { $0.id == draft.id }
+            try? FileManager.default.removeItem(at: destURL)
+            throw error
+        }
         show()
     }
 
@@ -98,7 +110,7 @@ final class DraftStore: ObservableObject {
         for draft in gone { try? FileManager.default.removeItem(atPath: draft.fileURL) }
         let ids = Set(gone.map(\.id))
         all.removeAll { ids.contains($0.id) }
-        persist()
+        try? persist()
         show()
     }
 
@@ -125,9 +137,9 @@ final class DraftStore: ObservableObject {
         Self.keepOnPhone(metaURL)
     }
 
-    private func persist() {
-        guard let data = try? JSONEncoder().encode(all) else { return }
-        try? data.write(to: metaURL, options: .atomic)
+    private func persist() throws {
+        let data = try JSONEncoder().encode(all)
+        try data.write(to: metaURL, options: .atomic)
         Self.keepOnPhone(metaURL)
         // Protect the metadata file with the same policy as the audio files.
         try? FileManager.default.setAttributes(

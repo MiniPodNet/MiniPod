@@ -68,7 +68,7 @@ export function Record() {
           <button type="button" className="row press" style={{ gap: 6, minHeight: 44, color: 'var(--signal)', fontSize: 15, fontWeight: 600, visibility: rec.recording ? 'hidden' : undefined }}
             aria-label="Upload an audio file. MP3, M4A, WAV or AAC" onClick={() => file.current?.click()}><Upload size={16} /> Upload an audio file</button>
         )}
-        <input ref={file} type="file" accept="audio/*,.mp3,.m4a,.wav,.aac" hidden onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void rec.pick(f) }} />
+        <input ref={file} type="file" accept="audio/*,.mp3,.m4a,.wav,.aac,.flac,.ogg,.opus,.aif,.aiff,.caf,.amr" hidden onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void rec.pick(f) }} />
       </div>
       {!hasClip && <div style={{ flex: 1, minHeight: 12 }} />}
       {hasClip && rec.clip && <PostPanel key={rec.clip.url} recording={rec.clip} onDone={rec.reset} onError={rec.setError} failed={!!rec.error} />}

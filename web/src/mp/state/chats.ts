@@ -69,6 +69,18 @@ export async function forgetAccount(pk: string) {
   await forgetDrafts(pk)
   try { for (const k of Object.keys(localStorage)) if (k.endsWith('.' + pk)) localStorage.removeItem(k) } catch { /* private */ }
 }
+/** On a plain sign-out: the account's direct-chat copy goes (its texts and the keys to its voice
+ *  notes); they load again from relays on the next sign-in. What it has heard and accepted, and its
+ *  group chats (which only this browser keeps), stay. */
+export function forgetMessages(pk: string) {
+  if (!pk || me() === pk) return
+  const saved = load<Saved | null>(keyFor(pk), null)
+  if (!saved) return
+  const { heard, accepted, groups, acceptedGroups, leftGroups, mutedGroups } = saved
+  save(keyFor(pk), { heard, accepted, groups, acceptedGroups, leftGroups, mutedGroups, messages: [] } satisfies Saved)
+  // If the browser won't write the shorter copy, none is kept.
+  if (load<Saved | null>(keyFor(pk), null)?.messages.length) try { localStorage.removeItem(keyFor(pk)) } catch { /* private */ }
+}
 interface Saved { heard: string[]; accepted: string[]; groups: Record<string, LocalGroup>; acceptedGroups?: string[]; leftGroups?: string[]; mutedGroups?: string[]; messages: Message[]; hearts?: Record<string, string[]>; zaps?: Record<string, ChatZap>
   /** When the inbox was last read: the next check asks from there. Never taken from a note, whose date the sender writes. */
   checkedAt?: number }
@@ -555,12 +567,13 @@ export async function toggleHeart(m: Message): Promise<boolean> {
 /** Pays the note's sender from the connected wallet, then tells the room. Returns false when it
  *  was paid but the chat couldn't be told. */
 export async function zapNote(m: Message, sats: number): Promise<boolean> {
-  const wallet = getWallet()
+  const payer = me()
+  const wallet = getWallet(payer)
   if (!wallet) throw new Error('Connect a wallet in Settings to zap in chats')
   const lightning = (await fetchProfile(m.sender))?.lightning
   if (!lightning) throw new Error("They haven't set up a lightning address")
   const invoice = await plainInvoice(lightning, sats)
-  await payWithWallet(wallet, invoice)
+  await payWithWallet(payer, wallet, invoice)
   const zap = await sendZapNote(m, sats, invoice).catch(() => null)
   const shown = zap ?? { id: 'local-' + invoice.slice(-16), sender: useChats.getState().owner, target: reactionKey(m), sats }
   useChats.setState(st => ({ zaps: { ...st.zaps, [shown.id]: shown } }))

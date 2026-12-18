@@ -231,8 +231,11 @@ final class RecordingViewModel: ObservableObject {
             if FileManager.default.fileExists(atPath: destURL.path) {
                 try FileManager.default.removeItem(at: destURL)
             }
-            // Its tags (names, artwork, where and when it was made) are blanked: they'd be published with it.
-            try AudioTags.strip(try Data(contentsOf: sourceURL)).write(to: destURL)
+            // Its hidden details (names, artwork, where and when it was made) are removed: they'd be
+            // published with it. A file whose size wasn't known up front is checked once read.
+            let original = try Data(contentsOf: sourceURL, options: .mappedIfSafe)
+            guard original.count <= 100 * 1024 * 1024 else { throw RecordingError.invalidAudioFile }
+            try AudioTags.strip(original).write(to: destURL)
 
             let asset = AVURLAsset(url: destURL)
             let duration = try await asset.load(.duration)
@@ -251,6 +254,7 @@ final class RecordingViewModel: ObservableObject {
         } catch {
             await MainActor.run {
                 self.errorMessage = (error as? RecordingError)?.errorDescription
+                    ?? (error as? AudioTagsError)?.errorDescription
                     ?? "Couldn't import that audio file."
             }
         }

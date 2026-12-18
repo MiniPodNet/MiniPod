@@ -133,12 +133,14 @@ class SessionPlayer(player: ExoPlayer, private val audioPlayer: AudioPlayer) : F
     override fun getState(): State {
         val state = super.getState()
         val builder = state.buildUpon()
-        val skips = intArrayOf(
-            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
-            Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM
-        )
         val commands = state.availableCommands.buildUpon()
-        if (audioPlayer.isFeedPlayback) commands.addAll(*skips) else commands.removeAll(*skips)
+        if (audioPlayer.isFeedPlayback) {
+            commands.add(Player.COMMAND_SEEK_TO_NEXT).add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                .add(Player.COMMAND_SEEK_TO_PREVIOUS).add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+        } else {
+            commands.remove(Player.COMMAND_SEEK_TO_NEXT).remove(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                .remove(Player.COMMAND_SEEK_TO_PREVIOUS).remove(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+        }
         builder.setAvailableCommands(commands.build())
         val stopped = state.playbackState == Player.STATE_ENDED || state.playbackState == Player.STATE_IDLE
         if (stopped && audioPlayer.findingNext.value && !state.timeline.isEmpty) {

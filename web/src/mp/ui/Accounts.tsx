@@ -33,7 +33,9 @@ function Row({ pubkey, current, onDone }: { pubkey: string; current: boolean; on
   const shown = name || shortNpub(pubkey)
   const pick = () => {
     if (!current) {
-      if (!useAuth.getState().switchTo(pubkey)) return toast("Couldn't open that account. Sign in to it again with Add account", 'error')
+      try {
+        if (!useAuth.getState().switchTo(pubkey)) return toast("Couldn't open that account. Sign in to it again with Add account", 'error')
+      } catch (e) { return toast((e as Error).message, 'error') }
       toast(`Switched to ${shown}`, 'success')
     }
     onDone()

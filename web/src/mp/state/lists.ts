@@ -11,7 +11,7 @@ export const reported = new IdStore('mp2.reported')
 export const hidden = new IdStore('mp2.hidden')
 export const blocked = new IdStore('sharp.blockedUsers', 5000)
 
-const follow = (pubkey: string) => IdStore.useAccount(pubkey, accounts().length === 1)
+const follow = (pubkey: string) => IdStore.switchAccount(pubkey, accounts().length === 1)
 follow(useAuth.getState().pubkey)
 useAuth.subscribe((a, b) => { if (a.pubkey !== b.pubkey) follow(a.pubkey) })
 

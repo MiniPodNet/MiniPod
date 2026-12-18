@@ -168,7 +168,7 @@ final class RelayConnection: NSObject, URLSessionWebSocketDelegate {
             guard let self, self.isConnected, let task = self.task else { return }
             task.send(.string(text)) { [host = self.url.host ?? ""] error in
                 if let error {
-                    log.error("[Relay:\(host, privacy: .public)] send error: \(error.localizedDescription, privacy: .public)")
+                    log.error("[Relay:\(host, privacy: .private)] send error: \(error.localizedDescription, privacy: .private)")
                 }
             }
         }
@@ -208,7 +208,7 @@ final class RelayConnection: NSObject, URLSessionWebSocketDelegate {
         stopPingLoop()
 
         if let error {
-            log.debug("[Relay:\(self.url.host ?? "", privacy: .public)] disconnected: \(error.localizedDescription, privacy: .public)")
+            log.debug("[Relay:\(self.url.host ?? "", privacy: .private)] disconnected: \(error.localizedDescription, privacy: .private)")
         }
 
         DispatchQueue.main.async { [weak self] in

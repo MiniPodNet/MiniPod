@@ -118,6 +118,7 @@ object VoiceNoteText {
         return out.toByteArray() to rate
     }
 
+    @androidx.annotation.RequiresApi(33)
     private suspend fun recognize(context: Context, pcm: ByteArray, rate: Int): String = suspendCancellableCoroutine { cont ->
         val pipe = ParcelFileDescriptor.createPipe()
         Thread {

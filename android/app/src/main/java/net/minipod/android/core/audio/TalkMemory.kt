@@ -132,8 +132,9 @@ object TalkMemory {
     fun learn(transcript: List<Map<String, String>>, bridge: String, signer: PrivateSigner, pool: RelayPool, prefs: SharedPreferences) {
         if (!data.remember || transcript.isEmpty() || signer.publicKeyHex != owner) return
         val url = TalkSession.memoryUrlOf(bridge) ?: return
+        val base = data
         scope.launch {
-            val body = JSONObject().put("memory", data.memory)
+            val body = JSONObject().put("memory", base.memory)
                 .put("transcript", JSONArray(transcript.map { JSONObject(it) })).toString().toByteArray()
             val memory = runCatching {
                 val auth = TalkAuth.proof(url, "POST", signer, body)
@@ -147,7 +148,9 @@ object TalkMemory {
                 }
             }.getOrNull() ?: return@launch
             if (owner != signer.publicKeyHex) return@launch   // never one account's memory into another's
-            if (memory == data.memory || !data.remember) return@launch
+            // Only onto the memory this was worked out from: if it was edited, forgotten or turned off
+            // meanwhile, that wins and this answer is dropped.
+            if (data.updated != base.updated || !data.remember || memory == base.memory) return@launch
             save(data.copy(memory = memory), signer, pool, prefs)
         }
     }

@@ -402,15 +402,17 @@ class MarmotService(
         if (!root.exists()) return@withContext true
         runCatching { deleting.createNewFile() }
         lock.withLock {
+            var keysGone = true
             runCatching {
                 val m = runtime()
                 // Each account's keys sit in Android's key store, so they're removed one by one first.
-                m.listAccounts().forEach { a -> runCatching { m.removeAccount(a.accountIdHex) }.onFailure { MLog.w(it, "[Marmot] remove") } }
+                m.listAccounts().forEach { a -> runCatching { m.removeAccount(a.accountIdHex) }.onFailure { keysGone = false; MLog.w(it, "[Marmot] remove") } }
                 // Closed before the folder goes, so nothing is written back.
                 m.shutdownAndClose()
-            }.onFailure { MLog.w(it, "[Marmot] close") }
+            }.onFailure { keysGone = false; MLog.w(it, "[Marmot] close") }
             marmot = null; started = false
-            root.deleteRecursively().also { if (it) deleting.delete() }
+            // The chats themselves always go; a key the key store wouldn't let go of is reported.
+            root.deleteRecursively().also { if (it) deleting.delete() } && keysGone
         }
     }
 

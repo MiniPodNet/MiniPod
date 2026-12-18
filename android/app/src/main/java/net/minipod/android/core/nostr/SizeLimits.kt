@@ -27,7 +27,20 @@ import javax.net.ssl.X509TrustManager
 
 /** The whole body, or an error once it's more than [limit] bytes. */
 fun ResponseBody.bytesUpTo(limit: Long): ByteArray = byteStream().use { input ->
-    if (contentLength() > limit) throw IOException("The file is too big")
+    val said = contentLength()
+    if (said > limit) throw IOException("The file is too big")
+    // Read straight into one array when the size is known, so a large file isn't held twice.
+    if (said > 0) {
+        val out = ByteArray(said.toInt())
+        var at = 0
+        while (at < out.size) {
+            val n = input.read(out, at, out.size - at)
+            if (n < 0) throw IOException("The file ended early")
+            at += n
+        }
+        if (input.read() >= 0) throw IOException("The file is longer than the server said")
+        return@use out
+    }
     val out = ByteArrayOutputStream()
     input.copyUpTo(limit, out)
     out.toByteArray()

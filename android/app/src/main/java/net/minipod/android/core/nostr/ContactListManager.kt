@@ -88,7 +88,8 @@ class ContactListManager(
     }
 
     private fun showLocked() {
-        _privateFollows.value = lists.privateFollows
+        // The lock shows only when they really are off the public list: someone on both is followed publicly.
+        _privateFollows.value = lists.privateFollows - lists.publicFollows
         _followedPubkeys.value = lists.inProgress.fold(lists.publicFollows + lists.privateFollows) { all, c ->
             if (c.following) all + c.people else all - c.people
         }
@@ -277,7 +278,8 @@ class ContactListManager(
                 tags = listOf(listOf("d", PRIVATE_LIST_ID)),
                 content = content
             ))
-            relayPool.publish(signed)
+            // Counted only once a relay has kept it, so the lock never shows for a list nobody has.
+            if (!relayPool.publishConfirmed(signed)) return@runCatching false
             change(l) { privateFollows = next; privateListAt = at }
             prefs.edit().putStringSet(privateCacheKey(l.owner), next).apply()
             true
@@ -320,7 +322,7 @@ class ContactListManager(
             content = l.preservedContent
         )
         return runCatching {
-            relayPool.publish(signer.sign(unsigned))
+            if (!relayPool.publishConfirmed(signer.sign(unsigned))) return@runCatching false
             change(l) { publicFollows = people; publicListAt = at }
             saveToCache(l.owner, people)
             Timber.d("[ContactList] Published updated list with ${people.size} follows")

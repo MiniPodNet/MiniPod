@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- MarmotKit's generated bindings (downloaded, not part of this repository) are too big for lint to read. -->
+    <issue id="LintError">
+        <ignore regexp="marmot_uniffi\.kt" />
+    </issue>
+</lint>
