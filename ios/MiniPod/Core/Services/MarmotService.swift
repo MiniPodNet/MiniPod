@@ -520,7 +520,7 @@ final class MarmotService: @unchecked Sendable {
     func connect(signer: PrivateSigner, inbox: [String]) async throws { throw MarmotError.notRunning }
     func chats(blocked: Set<String>, known: Set<String>, joined: Set<String>) async -> [MarmotChat] { [] }
     func forget(_ pubkey: String) async -> Bool { true }
-    func forgetAll() async {}
+    @discardableResult func forgetAll() async -> Bool { true }
     func hasJoinKey(_ pubkey: String) async -> Bool { false }
     func everyoneHasJoinKey(_ people: [String]) async -> Bool { false }
     func directChat(_ peer: String) -> String? { nil }
