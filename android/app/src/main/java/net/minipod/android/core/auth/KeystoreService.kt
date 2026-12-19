@@ -23,6 +23,12 @@ class KeystoreService(context: Context) {
         )
     }
 
+    init {
+        // Opening encrypted storage can take seconds on a slow phone: start it now, off the main
+        // thread. Anything that asks before it's open waits for it (the lazy is synchronized).
+        Thread({ runCatching { prefs } }, "keystore-open").start()
+    }
+
     /** False when the phone wouldn't write it. */
     fun save(key: String, value: String): Boolean = prefs.edit().putString(key, value).commit()
     fun load(key: String): String? = prefs.getString(key, null)

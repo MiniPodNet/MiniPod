@@ -9,7 +9,7 @@ import { GROUP_PREFIX, marmot, wipeMarmot } from '../core/marmot'
 import { getWallet, payWithWallet, plainInvoice } from '../core/zap'
 import { load, save } from '../core/storage'
 import { now, npubOf, shortNpub } from '../core/nostr'
-import { AccountChanged, me, useAuth } from './auth'
+import { AccountChanged, forgetClosedTabAccounts, me, useAuth } from './auth'
 import { forgetDrafts } from './drafts'
 import { useFriends } from './friends'
 import { blocked } from './lists'
@@ -608,3 +608,6 @@ export async function zapNote(m: Message, sats: number): Promise<boolean> {
   return !!zap
 }
 
+// Accounts signed in without "Stay signed in" whose tab has since closed: what this browser kept for
+// them goes too, once no tab is using them.
+void forgetClosedTabAccounts(forgetAccount)

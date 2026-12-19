@@ -22,9 +22,10 @@ struct MPSignInView: View {
     var suggestions: [Person] = []
     /// Public key of whoever sent the invite link that brought them here.
     var invitedBy: String?
-    /// Followed as soon as a new account is made (MiniPicks, and whoever's link brought them).
-    /// They show as "Following" and can be unfollowed on the next screen.
+    /// Suggested to a new account (MiniPicks, and whoever's link brought them): shown ticked on the
+    /// create screen, and followed only if still ticked when they tap Create. Nothing is published unseen.
     var followOnJoin: [String] = []
+    @State private var notFollowing: Set<String> = []
     @State private var inviter: UserProfile?
     @EnvironmentObject private var keyManager: KeyManager
     @EnvironmentObject private var contactList: ContactListManager
@@ -188,6 +189,19 @@ struct MPSignInView: View {
         .tint(palette.accent)
         .padding(.horizontal, 4)
         .padding(.vertical, 2)
+        // Following is public on Nostr, so it's shown and can be turned off before anything is sent.
+        ForEach(joinPeople, id: \.pubkey) { person in
+            Toggle(isOn: Binding(get: { !notFollowing.contains(person.pubkey) },
+                                 set: { if $0 { notFollowing.remove(person.pubkey) } else { notFollowing.insert(person.pubkey) } })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Follow \(person.name)").font(.system(size: 15, weight: .medium)).foregroundColor(palette.text).lineLimit(1)
+                    Text("Your follows are public on Nostr.").font(.system(size: 13)).foregroundColor(palette.secondaryText)
+                }
+            }
+            .tint(palette.accent)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+        }
         primary(invitedBy == nil ? "Create account" : "Start talking") { create() }
     }
 
@@ -395,6 +409,17 @@ struct MPSignInView: View {
     // MARK: Actions
 
     /// The inviter's name, once it's loaded and if they have one.
+    /// The people suggested at sign-up, with a name to show for each.
+    private var joinPeople: [(pubkey: String, name: String)] {
+        var seen = Set<String>()
+        return followOnJoin.filter { !$0.isEmpty && seen.insert($0).inserted }.map { pubkey in
+            if pubkey == MiniPicksConfig.ownerPubkey { return (pubkey, "MiniPicks") }
+            if pubkey == invitedBy, let inviterName { return (pubkey, inviterName) }
+            if let known = suggestions.first(where: { $0.pubkey == pubkey }) { return (pubkey, known.name) }
+            return (pubkey, pubkey == invitedBy ? "the person who invited you" : NostrName.shortNpub(pubkey))
+        }
+    }
+
     private var inviterName: String? {
         guard invitedBy != nil, let inviter else { return nil }
         let shown = (inviter.displayName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -457,7 +482,8 @@ struct MPSignInView: View {
         do {
             let nsec = try keyManager.generateNewKeypair().nsec
             try keyManager.loginWithGeneratedNsec(nsec)
-            contactList.follow(followOnJoin, isNew: true)
+            let chosen = joinPeople.map(\.pubkey).filter { !notFollowing.contains($0) }
+            contactList.follow(chosen, isNew: true)   // with nothing ticked, publishes nothing
             let newName = trimmedName
             if !newName.isEmpty, let signer = try? keyManager.makeSigner() {
                 // Goes on in the background, so a slow relay never holds up signing up.

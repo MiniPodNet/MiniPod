@@ -8,7 +8,7 @@ import { RemoteSigner } from '../core/nip46'
 import { SIGNER_RELAYS } from '../core/relays'
 import { toast, useApp } from '../state/app'
 import { createAccount, hasExtension, me, signInWithExtension, signInWithKey, signInWithSigner, useAuth } from '../state/auth'
-import { npubOf, publishNewProfile, useProfile } from '../state/people'
+import { npubOf, publishNewProfile, usePerson, useProfile } from '../state/people'
 import { followOnJoin } from '../state/social'
 import { MINIPICKS_OWNER } from '../core/nostr'
 import { copy, Mark, Spinner, Switch } from './kit'
@@ -34,7 +34,15 @@ export function SignInSheet({ invitedBy, linkAuthor }: { invitedBy?: string; lin
   const close = useApp(s => s.close)
   const [step, setStep] = useState<Step>('start')
   const [name, setName] = useState('')
-  const [keep, setKeep] = useState(true)
+  // A copy with the saved passwords is the person's choice, so it starts off.
+  const [keep, setKeep] = useState(false)
+  // Off on a shared computer: the account is kept only by this tab and goes when it closes.
+  const [stay, setStay] = useState(true)
+  const stayRef = useRef(stay)
+  useEffect(() => { stayRef.current = stay }, [stay])
+  // Suggested at sign-up and shown ticked; only the ones still ticked are followed, when they tap Create.
+  const joinPeople = [...new Set([MINIPICKS_OWNER, invitedBy, linkAuthor].filter((p): p is string => !!p))]
+  const [notFollowing, setNotFollowing] = useState<ReadonlySet<string>>(new Set())
   const [pasted, setPasted] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
@@ -57,8 +65,8 @@ export function SignInSheet({ invitedBy, linkAuthor }: { invitedBy?: string; lin
       const nsec = createAccount()
       const newName = name.trim()
       if (newName) void publishNewProfile(newName)
-      // New people start out following MiniPicks, and whoever's link brought them here.
-      void followOnJoin([MINIPICKS_OWNER, invitedBy, linkAuthor].filter((p): p is string => !!p))
+      // Only who they left ticked: following is public on Nostr, so nothing is published unseen.
+      void followOnJoin(joinPeople.filter(p => !notFollowing.has(p)))
       // The browser doesn't say whether the person agreed to keep it, so Settings still offers a backup.
       const offered = keep && canKeep() && await keepInBrowser(nsec, npubOf(me()), newName)
       done(offered ? 'Welcome to MiniPod' : 'Welcome. Back up your key in Settings')
@@ -69,7 +77,7 @@ export function SignInSheet({ invitedBy, linkAuthor }: { invitedBy?: string; lin
     try {
       const c = await navigator.credentials.get({ password: true, mediation: 'required' } as CredentialRequestOptions) as (Credential & { password?: string }) | null
       if (!c?.password) return
-      signInWithKey(c.password)
+      signInWithKey(c.password, stayRef.current)
       done('Welcome back')
     } catch (e) { setError((e as Error).message) }
   }
@@ -83,7 +91,7 @@ export function SignInSheet({ invitedBy, linkAuthor }: { invitedBy?: string; lin
         try { key = nip49.decrypt(text.toLowerCase(), password) } catch (e) {
           throw new Error(/memory|invalid ncryptsec|checksum|bech32/i.test((e as Error).message) ? "That isn't a complete encrypted backup. It should start with ncryptsec1." : 'Wrong password for this backup.')
         }
-        signInWithKey(bytesToHex(key))
+        signInWithKey(bytesToHex(key), stayRef.current)
         useAuth.getState().markBackedUp()
       } else if (kind === 'bunker') {
         const b = RemoteSigner.parse(text)
@@ -91,8 +99,8 @@ export function SignInSheet({ invitedBy, linkAuthor }: { invitedBy?: string; lin
         const signer = new RemoteSigner(b)
         open.current = signer
         signer.onAuthUrl = setAuthUrl
-        signInWithSigner(signer, await signer.connect(b.secret))
-      } else signInWithKey(text)
+        signInWithSigner(signer, await signer.connect(b.secret), stayRef.current)
+      } else signInWithKey(text, stayRef.current)
       done('Signed in')
     } catch (e) { setError((e as Error).message) }
     setBusy(false)
@@ -106,7 +114,7 @@ export function SignInSheet({ invitedBy, linkAuthor }: { invitedBy?: string; lin
     setInvite({ signer, secret })
     setError('')
     // Listens from the moment the screen opens, so it doesn't matter how the signer gets the link.
-    signer.waitForSigner(secret).then(pubkey => { signInWithSigner(signer, pubkey); done('Signed in') }, (e: Error) => {
+    signer.waitForSigner(secret).then(pubkey => { signInWithSigner(signer, pubkey, stayRef.current); done('Signed in') }, (e: Error) => {
       if (open.current !== signer) return
       setInvite(null)
       setError(e.message)
@@ -131,6 +139,8 @@ export function SignInSheet({ invitedBy, linkAuthor }: { invitedBy?: string; lin
             <div className="field"><input value={name} maxLength={40} onChange={e => setName(e.target.value)} placeholder="Your name (optional)" aria-label="Your name, optional" autoComplete="nickname" /></div>
             {canKeep() ? <Switch on={keep} onChange={setKeep} title="Keep a copy with my saved passwords" detail="Brings your account back on your other devices. Your browser keeps it, not MiniPod." />
               : <p className="dim" style={{ fontSize: 13, padding: '0 4px' }}>Your account is kept in this browser. Make a backup in Settings, so clearing the browser can't lose it.</p>}
+            {joinPeople.map(p => <JoinFollow key={p} pubkey={p} invited={p === invitedBy} on={!notFollowing.has(p)}
+              onChange={on => setNotFollowing(s => { const n = new Set(s); if (on) n.delete(p); else n.add(p); return n })} />)}
             <button type="submit" className="btn main press">{invitedBy ? 'Start talking' : 'Create account'}</button>
           </form>
           <button type="button" className="btn glass press" style={{ minHeight: 46, fontSize: 15 }} onClick={() => go('signIn')}><KeyRound size={17} /> I already use Nostr</button>
@@ -139,9 +149,10 @@ export function SignInSheet({ invitedBy, linkAuthor }: { invitedBy?: string; lin
         </>}
         {step === 'signIn' && <>
           <Title text="Sign in with Nostr" detail="A signer app is the safest way: your key never reaches MiniPod." />
-          <button type="button" className="btn main press" onClick={() => { const uri = invitation(); go('signer'); if (phone) window.location.href = uri; else setShowQr(true) }}>{phone ? 'Open my signer app' : 'Use my signer app'}</button>
+          {/* An installed extension comes first: like a signer app, it keeps the key away from MiniPod. */}
+          {hasExtension() && <button type="button" className="btn main press" onClick={() => void signInWithExtension(stayRef.current).then(() => done('Signed in'), (e: Error) => setError(e.message))}><Puzzle size={18} /> Use my browser extension</button>}
+          <button type="button" className={hasExtension() ? 'btn glass press' : 'btn main press'} style={hasExtension() ? { minHeight: 48, fontSize: 15 } : undefined} onClick={() => { const uri = invitation(); go('signer'); if (phone) window.location.href = uri; else setShowQr(true) }}>{phone ? 'Open my signer app' : 'Use my signer app'}</button>
           <p className="dim center" style={{ fontSize: 13 }}>Primal, Clave, Amber or another signer</p>
-          {hasExtension() && <button type="button" className="btn glass press" style={{ minHeight: 48, fontSize: 15 }} onClick={() => void signInWithExtension().then(() => done('Signed in'), (e: Error) => setError(e.message))}><Puzzle size={18} /> Use my browser extension</button>}
           {canKeep() && <button type="button" className="btn glass press" style={{ minHeight: 48, fontSize: 15 }} onClick={() => void fromSaved()}><KeyRound size={17} /> Use a saved password</button>}
           <div className="row dim" style={{ gap: 12, fontSize: 13 }}><span style={{ flex: 1, height: 1, background: 'var(--rim)' }} /> or paste <span style={{ flex: 1, height: 1, background: 'var(--rim)' }} /></div>
           <form className="stack" style={{ gap: 14 }} onSubmit={e => { e.preventDefault(); if (text && !busy) void submit() }}>
@@ -152,6 +163,8 @@ export function SignInSheet({ invitedBy, linkAuthor }: { invitedBy?: string; lin
             </button>
           </form>
           <p className="dim center" style={{ fontSize: 13 }}>A pasted key is kept only in this browser.</p>
+          <Switch on={stay} onChange={setStay} title="Stay signed in on this browser"
+            detail={stay ? 'Turn this off on a shared computer.' : "You'll be signed out when this tab closes, and what MiniPod kept for this account here is deleted."} />
         </>}
         {step === 'signer' && <>
           <Title text="Approve in your signer" detail="Approve MiniPod there, then come back here." />
@@ -173,3 +186,10 @@ export function SignInSheet({ invitedBy, linkAuthor }: { invitedBy?: string; lin
 }
 
 const Title = ({ text, detail }: { text: string; detail: string }) => <div className="center" style={{ paddingTop: 8 }}><h1 style={{ fontSize: 24, fontWeight: 700 }}>{text}</h1><p className="dim" style={{ fontSize: 15, marginTop: 6 }}>{detail}</p></div>
+
+/** One person suggested at sign-up, as a switch that starts on. */
+function JoinFollow({ pubkey, invited, on, onChange }: { pubkey: string; invited: boolean; on: boolean; onChange: (on: boolean) => void }) {
+  const { name, profile } = usePerson(pubkey)
+  const shown = pubkey === MINIPICKS_OWNER ? 'MiniPicks' : profile?.name || (invited ? 'the person who invited you' : name)
+  return <Switch on={on} onChange={onChange} title={`Follow ${shown}`} detail="Your follows are public on Nostr." />
+}

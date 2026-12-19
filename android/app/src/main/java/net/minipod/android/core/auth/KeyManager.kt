@@ -93,7 +93,14 @@ class KeyManager(
         val bunkerClient: String? = null,
         val amberPackage: String? = null
     )
-    private var saved: List<SavedAccount> = emptyList()
+    // Read from encrypted storage off the main thread at start (opening it can take seconds on a slow
+    // phone). Anything that needs the list before then waits for it, so it's never written half-known.
+    private val accountsRead = java.util.concurrent.CountDownLatch(1)
+    @Volatile private var loader: Thread? = null
+    private var savedList: List<SavedAccount> = emptyList()
+    private var saved: List<SavedAccount>
+        get() { if (Thread.currentThread() !== loader) accountsRead.await(); return savedList }
+        set(value) { savedList = value }
     private val _accountPubkeys = MutableStateFlow<List<String>>(emptyList())
     /** The accounts on this phone, in the order they were added (the active one included). */
     val accountPubkeys: StateFlow<List<String>> = _accountPubkeys
@@ -118,8 +125,11 @@ class KeyManager(
         set(value) { signedOutPrefs.edit().putStringSet("accounts", value).commit() }
 
     init {
-        loadSaved()
-        scope.launch { loadStoredKey() }
+        scope.launch {
+            loader = Thread.currentThread()
+            try { loadSaved() } finally { loader = null; accountsRead.countDown() }
+            loadStoredKey()
+        }
     }
 
     private fun loadSaved() {

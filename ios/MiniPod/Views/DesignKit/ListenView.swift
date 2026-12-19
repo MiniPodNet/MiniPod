@@ -2708,7 +2708,7 @@ struct ListenView: View {
     /// already loaded, so each one is someone worth hearing.
     private var suggestedPeople: [MPSignInView.Person] {
         var seen = Set<String>([keyManager.publicKeyHex])
-        // First whoever's clip link brought them here, then MiniPicks: both followed from the start.
+        // First whoever's clip link brought them here, then MiniPicks: both suggested at sign-up.
         var first: [MPSignInView.Person] = []
         if let author = linkAuthor, seen.insert(author.pubkey).inserted {
             first.append(MPSignInView.Person(pubkey: author.pubkey, name: author.username, avatar: author.avatarUrl))

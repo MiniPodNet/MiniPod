@@ -58,6 +58,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -97,7 +99,8 @@ data class SignInPerson(val pubkey: String, val name: String, val avatar: String
 @Composable
 fun MPSignInScreen(
     onDone: () -> Unit, suggestions: List<SignInPerson> = emptyList(), invitedBy: String? = null,
-    /** A new account starts out following these: MiniPicks, and whoever's link brought them. */
+    /** Suggested to a new account (MiniPicks, and whoever's link brought them): shown ticked on the
+     *  create screen, and followed only if still ticked when they tap Create. Nothing is published unseen. */
     followOnJoin: List<String> = emptyList()
 ) {
     val contacts: net.minipod.android.core.nostr.ContactListManager = koinInject()
@@ -112,6 +115,16 @@ fun MPSignInScreen(
     val inviterKey = remember { invitedBy }
     var inviter by remember { mutableStateOf<net.minipod.android.domain.models.UserProfile?>(null) }
     val inviterName = inviter?.let { it.displayName.trim().ifEmpty { it.name.trim() } }?.take(40)?.ifEmpty { null }
+    // The people suggested at sign-up, with a name to show for each; the ones turned off aren't followed.
+    val joinPeople = followOnJoin.filter { it.isNotBlank() }.distinct().map { key ->
+        key to when {
+            key == net.minipod.android.core.nostr.MiniPicksConfig.OWNER_PUBKEY -> "MiniPicks"
+            key == invitedBy && inviterName != null -> inviterName
+            else -> suggestions.firstOrNull { it.pubkey == key }?.name
+                ?: if (key == invitedBy) "the person who invited you" else net.minipod.android.core.nostr.NostrName.shortNpub(key)
+        }
+    }
+    var notFollowing by remember { mutableStateOf(setOf<String>()) }
     LaunchedEffect(inviterKey) {
         inviterKey ?: return@LaunchedEffect
         // On a new install the first relays may only just be connecting: ask again until one has it.
@@ -208,12 +221,29 @@ fun MPSignInScreen(
                         name, { name = it.take(40) }, "Your name (optional)", Modifier.padding(top = 8.dp), fontSize = 17, minHeight = 54,
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done)
                     )
+                    // Following is public on Nostr, so it's shown and can be turned off before anything is sent.
+                    joinPeople.forEach { (key, shown) ->
+                        val on = key !in notFollowing
+                        Row(
+                            Modifier.fillMaxWidth().semantics { selected = on }
+                                .mpTap(role = Role.Switch) { notFollowing = if (on) notFollowing + key else notFollowing - key }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("Follow $shown", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = palette.text, maxLines = 1)
+                                Text("Your follows are public on Nostr.", fontSize = 13.sp, color = palette.secondaryText)
+                            }
+                            MPToggleKnob(on)
+                        }
+                    }
                     MPPrimaryButton(if (inviterKey == null) "Create account" else "Start talking", busy = state.isLoading) {
                         val newName = name.trim()
                         created = true
                         val made = auth.createAccount()
                         if (!made) created = false
-                        if (made) contacts.follow(followOnJoin, isNew = true)
+                        // With nothing ticked this publishes nothing; it only marks the account as new.
+                        if (made) contacts.follow(joinPeople.map { it.first }.filter { it !in notFollowing }, isNew = true)
                         if (made && newName.isNotEmpty()) {
                             keyManager.makeSigner().getOrNull()?.let { signer -> background.launch { runCatching { profiles.publishNewProfile(newName, signer) } } }
                         }

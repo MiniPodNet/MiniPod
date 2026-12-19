@@ -180,11 +180,13 @@ export async function followPrivately(pubkey: string): Promise<boolean> {
   return done
 }
 
-/** A new account follows these people (MiniPicks, and whoever's link brought them here), in one list. */
+/** A new account follows the people it chose at sign-up (MiniPicks, whoever's link brought them), in
+ *  one list. With nobody chosen nothing is published: the account is only marked as new. */
 export async function followOnJoin(pubkeys: string[]): Promise<boolean> {
   // The key was made just now: it has no list yet, so there's nothing to wait for.
   account.madeHere = true
   const people = [...new Set(pubkeys)].filter(p => isKey(p) && p !== account.pubkey)
+  if (!people.length) return true
   return change('follow', people, true, async a => {
     const add = people.filter(p => !has(a.lists.contacts, 'p', p))
     // The relays may still be connecting.

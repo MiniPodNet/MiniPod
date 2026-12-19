@@ -16,6 +16,9 @@ interface Login {
   data: { nsec: string } | { bunkerPubkey: string; clientNsec: string; relays: string[] } | null
   /** Made here, so nobody has another copy of its key unless it's been backed up. */
   generated?: boolean
+  /** "Stay signed in" was off: the key (or signer link) is kept only by the tab that signed in, and
+   *  the account and what MiniPod kept for it are deleted once no tab is using it any more. */
+  tabOnly?: boolean
 }
 /** `as`: the account this is for. Set it on anything that waited after it started (an upload, a
  *  relay, a wallet): if another account is in use by the time it's signed, nothing is signed. */
@@ -30,7 +33,49 @@ export const hasExtension = () => typeof extension()?.signEvent === 'function'
 
 const KEY = 'nostr_logins'
 const COPIED_KEY = 'mp2.keyCopied'
-const read = () => load<Login[]>(KEY, []).filter(l => l && typeof l.pubkey === 'string' && ['nsec', 'bunker', 'extension'].includes(l.type))
+/** In this tab only (sessionStorage): the keys of accounts signed in without "Stay signed in". */
+const TAB_SECRETS = 'mp2.tabSecrets'
+const tabSecrets = (): Record<string, Login['data']> => {
+  try { return JSON.parse(sessionStorage.getItem(TAB_SECRETS) ?? '{}') as Record<string, Login['data']> } catch { return {} }
+}
+const saveTabSecrets = (v: Record<string, Login['data']>) => { try { sessionStorage.setItem(TAB_SECRETS, JSON.stringify(v)) } catch { /* private */ } }
+
+const stored = () => load<Login[]>(KEY, []).filter(l => l && typeof l.pubkey === 'string' && ['nsec', 'bunker', 'extension'].includes(l.type))
+/** The accounts this tab can use: a tab-only one is listed for every tab but only usable in its own. */
+const read = (): Login[] => {
+  const secrets = tabSecrets()
+  return stored().flatMap(l => !l.tabOnly ? [l] : l.id in secrets ? [{ ...l, data: secrets[l.id] }] : [])
+}
+/** Writes this tab's list. A tab-only account's key never goes to the shared list, and other tabs'
+ *  tab-only accounts (which this tab can't see) stay listed unless `dropped`. */
+function write(list: Login[], dropped: string[] = []) {
+  const mine = new Set(list.map(l => l.id))
+  const others = stored().filter(l => l.tabOnly && !mine.has(l.id) && !dropped.includes(l.id) && !(l.id in tabSecrets()))
+  const secrets = tabSecrets()
+  for (const l of list) if (l.tabOnly) secrets[l.id] = l.data
+  for (const id of dropped) delete secrets[id]
+  saveTabSecrets(secrets)
+  save(KEY, [...list.map(l => l.tabOnly ? { ...l, data: null } : l), ...others])
+}
+
+// A tab holds a lock for each tab-only account it uses; the browser lets go of it when the tab closes.
+const held = new Map<string, () => void>()
+function holdTabAccount(pk: string) {
+  if (held.has(pk) || typeof navigator === 'undefined' || !navigator.locks) return
+  navigator.locks.request(`mp2.tab.${pk}`, () => new Promise<void>(release => held.set(pk, release))).catch(() => {})
+}
+const letGo = (pk: string) => { held.get(pk)?.(); held.delete(pk) }
+
+/** Tab-only accounts no tab is using any more (their tab was closed): what MiniPod kept for each is
+ *  deleted with `forget`, then the account comes off the list. If that fails it's tried at the next start. */
+export async function forgetClosedTabAccounts(forget: (pk: string) => Promise<boolean>) {
+  if (typeof navigator === 'undefined' || !navigator.locks) return
+  for (const l of stored().filter(x => x.tabOnly && !(x.id in tabSecrets()))) {
+    await navigator.locks.request(`mp2.tab.${l.pubkey}`, { ifAvailable: true }, async lock => {
+      if (lock && await forget(l.pubkey).catch(() => false)) write(read(), [l.id])
+    }).catch(() => {})
+  }
+}
 
 const nsecHex = (nsec: string): Uint8Array => {
   const d = nip19.decode(nsec)
@@ -63,6 +108,7 @@ interface Auth {
 }
 
 const initial = read()[0] ?? null
+for (const l of read()) if (l.tabOnly) holdTabAccount(l.pubkey)
 
 // Each account keeps its own wallet and Lightning address under keys ending in its public key, so a
 // window only ever reads the wallet of the account it shows (see core/zap.ts). Before that, the one in
@@ -96,23 +142,25 @@ export const useAuth = create<Auth>((set, get) => ({
     const before = read().find(l => l.pubkey === data.pubkey)
     const login: Login = { ...data, id: `${data.type}:${data.pubkey}`, createdAt: before?.createdAt ?? new Date().toISOString() }
     const list = [login, ...read().filter(l => l.pubkey !== login.pubkey)]
-    save(KEY, list)
+    write(list, before && before.id !== login.id ? [before.id] : [])
     // Signed in only once the browser has really kept it: otherwise a reload loses the account,
     // and with a key made here, nobody would have any copy of it.
-    if (!read().some(l => l.id === login.id)) {
+    if (!read().some(l => l.id === login.id) || !stored().some(l => l.id === login.id)) {
       if (signer && signer !== remote) signer.close()
       throw new Error("This browser isn't saving anything (private browsing, or storage is full or blocked), so your account would be lost when the page closes. Use a normal window or free some space, then try again.")
     }
     remote?.close()
     remote = signer ?? null
     if (remote) remote.onAuthUrl = askApproval
+    if (login.tabOnly) holdTabAccount(login.pubkey)
     set({ login, pubkey: login.pubkey, backedUp: isBackedUp(login) })
   },
   signOut: async () => {
     const current = get().login
     if (current?.type === 'bunker') { const s = remote; remote = null; void s?.end() }
     const rest = read().filter(l => l.id !== current?.id)
-    save(KEY, rest)
+    write(rest, current ? [current.id] : [])
+    if (current?.tabOnly) letGo(current.pubkey)
     if (current?.type !== 'bunker') remote?.close()
     remote = null
     if (current) forgetWallet(current.pubkey)
@@ -129,7 +177,7 @@ export const useAuth = create<Auth>((set, get) => ({
   switchTo: (pubkey) => {
     const target = read().find(l => l.pubkey === pubkey)
     if (!target || pubkey === get().pubkey) return !!target
-    save(KEY, [target, ...read().filter(l => l.pubkey !== pubkey)])
+    write([target, ...read().filter(l => l.pubkey !== pubkey)])
     if (read()[0]?.pubkey !== pubkey) throw new Error("This browser isn't saving changes (storage is full or blocked), so the switch wouldn't last. Free some space, then try again.")
     // A signer app's session is only let go here, not ended, so switching back still works.
     remote?.close()
@@ -249,28 +297,29 @@ export function createAccount(): string {
   return nsec
 }
 
-export function signInWithKey(text: string) {
+export function signInWithKey(text: string, stay = true) {
   const raw = text.trim()
   if (/^npub1/i.test(raw)) throw new Error("That's your public key (npub). Signing in needs the private one, which starts with nsec1.")
   let key: Uint8Array
   try { key = /^[0-9a-f]{64}$/i.test(raw) ? hexToBytes(raw.toLowerCase()) : nsecHex(raw.toLowerCase()) } catch {
     throw new Error("That isn't a private key. It should start with nsec1.")
   }
-  useAuth.getState().signIn({ type: 'nsec', pubkey: getPublicKey(key), data: { nsec: nip19.nsecEncode(key) } })
+  useAuth.getState().signIn({ type: 'nsec', pubkey: getPublicKey(key), data: { nsec: nip19.nsecEncode(key) }, tabOnly: !stay || undefined })
 }
 
-export async function signInWithExtension() {
+export async function signInWithExtension(stay = true) {
   const ext = extension()
   if (!ext) throw new Error('No Nostr extension found in this browser.')
   const pubkey = String(await ext.getPublicKey() ?? '').toLowerCase()
   if (!/^[0-9a-f]{64}$/.test(pubkey)) throw new Error("Your Nostr extension didn't share an account. Unlock it, then try again.")
-  useAuth.getState().signIn({ type: 'extension', pubkey, data: null })
+  useAuth.getState().signIn({ type: 'extension', pubkey, data: null, tabOnly: !stay || undefined })
 }
 
-export function signInWithSigner(signer: RemoteSigner, pubkey: string) {
+export function signInWithSigner(signer: RemoteSigner, pubkey: string, stay = true) {
   const s: RemoteSession = signer.session
   useAuth.getState().signIn({
     type: 'bunker', pubkey,
     data: { bunkerPubkey: s.bunkerPubkey, clientNsec: nip19.nsecEncode(hexToBytes(s.clientKey)), relays: s.relays },
+    tabOnly: !stay || undefined,
   }, signer)
 }
