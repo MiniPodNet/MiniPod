@@ -9,23 +9,43 @@ enum MPStyleSetting {
     static let key = "mp2.style"
 }
 
-/// The M mark: the app's logo, on sign-in and About.
+/// The MiniPod "m": the app's logo, on sign-in, About and shared videos. White on a black tile,
+/// the same as the app icon, in every theme.
 struct MPLogoMark: View {
-    @Environment(\.mpPalette) private var palette
     var size: CGFloat = 40
 
     var body: some View {
-        // An orange tile with a dark M, the same in every theme.
-        Text("M")
-            .font(.system(size: size * 0.56, weight: .heavy, design: .rounded))
-            .foregroundColor(Color(hex: 0x1A0D00))
+        RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+            .fill(Color.black)
             .frame(width: size, height: size)
-            .background(RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-                .fill(LinearGradient(colors: [Color(hex: 0xFFB04D), Color(hex: 0xE8740C)],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing)))
+            .overlay(MPCutM().fill(Color.white, style: FillStyle(eoFill: true))
+                .frame(width: size * 0.6875, height: size * 0.6875 * 62 / 92))
             .accessibilityElement()
             .accessibilityLabel("MiniPod")
             .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The "m" with the slash cut through its stem, drawn to fill its frame (the logo is 92 by 62).
+struct MPCutM: Shape {
+    func path(in rect: CGRect) -> Path {
+        let sx = rect.width / 92, sy = rect.height / 62
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + (x - 4) * sx, y: rect.minY + (y - 18) * sy) }
+        var p = Path()
+        p.move(to: pt(4, 20)); p.addLine(to: pt(21, 20)); p.addLine(to: pt(4, 43)); p.closeSubpath()
+        p.move(to: pt(4, 51)); p.addLine(to: pt(21, 28))
+        p.addQuadCurve(to: pt(40, 18), control: pt(28, 18))
+        p.addQuadCurve(to: pt(58, 29), control: pt(53, 18))
+        p.addQuadCurve(to: pt(78, 18), control: pt(66, 18))
+        p.addQuadCurve(to: pt(96, 40), control: pt(96, 18))
+        p.addLine(to: pt(96, 80)); p.addLine(to: pt(78, 80)); p.addLine(to: pt(78, 44))
+        p.addQuadCurve(to: pt(70, 34), control: pt(78, 34))
+        p.addQuadCurve(to: pt(60, 47), control: pt(60, 34))
+        p.addLine(to: pt(60, 80)); p.addLine(to: pt(42, 80)); p.addLine(to: pt(42, 44))
+        p.addQuadCurve(to: pt(33, 34), control: pt(42, 34))
+        p.addQuadCurve(to: pt(22, 47), control: pt(22, 34))
+        p.addLine(to: pt(22, 80)); p.addLine(to: pt(4, 80)); p.closeSubpath()
+        return p
     }
 }
 

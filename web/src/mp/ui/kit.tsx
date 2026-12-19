@@ -9,7 +9,19 @@ import { shortCount } from '../core/nostr'
 export const cx = (...c: (string | false | undefined | null)[]) => c.filter(Boolean).join(' ')
 
 export function Mark({ size = 36 }: { size?: number }) {
-  return <span className="mark" role="img" aria-label="MiniPod" style={{ width: size, height: size, borderRadius: size * 0.3, fontSize: size * 0.56 }}>M</span>
+  return <span className="mark" role="img" aria-label="MiniPod" style={{ width: size, height: size, borderRadius: size * 0.26 }}>
+    <svg viewBox="-16.9 -17.9 133.8 133.8" width={size} height={size} aria-hidden="true"><path fill="#fff" fillRule="evenodd" d={CUT_M} /></svg>
+  </span>
+}
+
+/** The MiniPod "m", with the slash cut through its stem (logo artwork, in a 100 by 100 box). */
+export const CUT_M = 'M4 20 H21 L4 43Z M4 51 L21 28 Q28 18 40 18 Q53 18 58 29 Q66 18 78 18 Q96 18 96 40 V80 H78 V44 Q78 34 70 34 Q60 34 60 47 V80 H42 V44 Q42 34 33 34 Q22 34 22 47 V80 H4Z'
+
+/** The MiniPod wordmark, in the colour of the text around it. */
+export function Wordmark({ className }: { className?: string }) {
+  return <svg className={className} viewBox="-4 -5 480 100" role="img" aria-label="MiniPod">
+    <g fill="currentColor" fillRule="evenodd"><path transform="translate(0 0)" d="M0 0H20L0 27Z M0 36L25 0H27L50 55L73 0H100V90H80V33L57 90H43L20 33V90H0Z" /><path transform="translate(114 0)" d="M0 25H19V90H0Z M-1 9a10.5 10.5 0 1 0 21 0a10.5 10.5 0 1 0 -21 0Z" /><path transform="translate(146 0)" d="M0 25H18V34Q25 23 39 23C55 23 63 33 63 50V90H44V54Q44 40 33 40C24 40 19 46 19 56V90H0Z" /><path transform="translate(222 0)" d="M0 25H19V90H0Z M-1 9a10.5 10.5 0 1 0 21 0a10.5 10.5 0 1 0 -21 0Z" /><path transform="translate(255 0)" d="M0 0H36C58 0 71 11 71 31S57 63 36 63H21V90H0Z M21 18V45H35Q50 45 50 31Q50 18 35 18Z" /><path transform="translate(327 0)" d="M0 57.5a34.5 34.5 0 1 0 69 0a34.5 34.5 0 1 0 -69 0M19 57.5a15.5 17.5 0 1 0 31 0a15.5 17.5 0 1 0 -31 0" /><path transform="translate(403 0)" d="M50 -1H69V90H51V82Q44 92 30 92C12 92 0 77 0 57S12 23 30 23Q44 23 50 33Z M19 57.5a16 17.5 0 1 0 32 0a16 17.5 0 1 0 -32 0" /></g>
+  </svg>
 }
 
 // MARK: Bubble

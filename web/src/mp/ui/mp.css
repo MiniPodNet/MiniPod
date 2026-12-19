@@ -78,7 +78,8 @@
 .mp .top { position: absolute; inset: 0 0 auto; z-index: 10; background: var(--bg); padding-top: var(--safe-t); transition: transform .32s cubic-bezier(.3,.8,.3,1); }
 .mp .topbar { position: relative; height: 52px; padding: 0 16px; display: flex; align-items: center; justify-content: space-between; }
 .mp .topbar > .side { display: flex; gap: 8px; min-width: 42px; }
-.mp .mark { display: grid; place-items: center; background: var(--accent); color: var(--on-accent); font-weight: 800; font-family: ui-rounded, 'SF Pro Rounded', -apple-system, 'Segoe UI', Roboto, sans-serif; line-height: 1; }
+.mp .mark { display: grid; place-items: center; background: #000; line-height: 0; overflow: hidden; }
+.mp .mark svg { width: 100%; height: 100%; }
 .mp .topbar .mark { position: absolute; left: 50%; transform: translateX(-50%); }
 .mp .circle { display: grid; place-items: center; border-radius: 50%; color: var(--text); position: relative; flex: none; }
 .mp .dot { position: absolute; width: 9px; height: 9px; border-radius: 50%; background: #ff3b30; box-shadow: 0 0 0 1px var(--bg); }

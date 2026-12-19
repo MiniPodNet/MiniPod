@@ -1,6 +1,7 @@
 .mp.land { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; overflow: hidden auto; user-select: text; -webkit-user-select: text; padding: calc(16px + env(safe-area-inset-top)) 24px calc(16px + env(safe-area-inset-bottom)); }
 .mp.land main { position: relative; margin: auto; text-align: center; width: 100%; max-width: 860px; display: flex; flex-direction: column; align-items: center; padding: 12px 0; }
-.mp.land h1 { font: 800 clamp(64px, 17vw, 152px)/.98 ui-rounded, 'SF Pro Rounded', -apple-system, 'Segoe UI', Roboto, sans-serif; letter-spacing: -.045em; color: var(--accent); }
+.mp.land h1 { color: var(--accent); line-height: 0; }
+.mp.land h1 svg { width: clamp(240px, 74vw, 580px); height: auto; }
 .mp.land .lead { font-size: clamp(21px, 4.4vw, 34px); font-weight: 600; letter-spacing: -.015em; line-height: 1.2; margin-top: clamp(14px, 2.4vh, 26px); text-wrap: balance; }
 .mp.land .lead span { display: inline-block; }
 .mp.land .about { font-size: clamp(16px, 2.2vw, 20px); line-height: 1.5; color: var(--dim); max-width: 620px; margin-top: clamp(12px, 2vh, 20px); text-wrap: pretty; }
@@ -36,5 +37,5 @@
 /* Short screens have no empty space for the bubbles, so they step aside. */
 @media (max-height: 760px) and (max-width: 720px) { .mp.land .art .b1 { width: 190px; right: -48px; top: calc(14px + env(safe-area-inset-top)); } .mp.land .art .b2 { width: 150px; left: -60px; } }
 @media (max-height: 640px) and (max-width: 720px), (max-height: 520px) { .mp.land .art { display: none; } }
-@media (max-height: 520px) { .mp.land h1 { font-size: clamp(48px, 18vh, 96px); } .mp.land .ways { margin-top: 20px; } .mp.land .way { min-height: 50px; } }
+@media (max-height: 520px) { .mp.land h1 svg { width: clamp(200px, 64vh, 380px); } .mp.land .ways { margin-top: 20px; } .mp.land .way { min-height: 50px; } }
 @media (prefers-reduced-motion: reduce) { .mp.land .art .bar { animation: none; } }

@@ -2,7 +2,7 @@
 import { ArrowRight } from 'lucide-react'
 import { useApp } from '../state/app'
 import { APP_STORE, PLAY_STORE, useThemeColor } from './page'
-import { seedOf } from './kit'
+import { seedOf, Wordmark } from './kit'
 import './landing.css'
 
 export function Landing({ onOpen }: { onOpen: () => void }) {
@@ -12,7 +12,7 @@ export function Landing({ onOpen }: { onOpen: () => void }) {
     <div className="mp land" data-style={style}>
       <Art />
       <main>
-        <h1>MiniPod</h1>
+        <h1><Wordmark /></h1>
         <p className="lead"><span>Your voice.</span> <span>Your people.</span> <span>Your account.</span></p>
         <p className="about">Short voice clips from people, not algorithms. Listen hands-free, reply with your voice, and keep your own account. No ads, no tracking.</p>
         <div className="ways">

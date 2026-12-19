@@ -77,6 +77,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -682,16 +684,35 @@ fun MPBottomBar(tabs: List<MPTab>, selection: String, modifier: Modifier = Modif
     }
 }
 
-/** The M mark: the app's logo in the middle of the top bar. */
+/** The MiniPod "m": the app's logo, on sign-in and About. White on a black tile, as the app icon, in every theme. */
 @Composable
 fun MPLogoMark(modifier: Modifier = Modifier, size: Dp = 36.dp) {
-    // An orange tile with a dark M, the same in every theme.
-    Box(
-        modifier.size(size).clip(RoundedCornerShape(size * 0.26f))
-            .background(Brush.linearGradient(listOf(Color(0xFFFFB04D), Color(0xFFE8740C))))
-            .clearAndSetSemantics { contentDescription = "MiniPod"; heading() },
-        contentAlignment = Alignment.Center
-    ) { Text("M", fontSize = (size.value * 0.56f).sp, fontWeight = FontWeight.Black, color = Color(0xFF1A0D00)) }
+    Canvas(
+        modifier.size(size).clip(RoundedCornerShape(size * 0.26f)).background(Color.Black)
+            .clearAndSetSemantics { contentDescription = "MiniPod"; heading() }
+    ) {
+        drawIntoCanvas { MPCutLogo.draw(it.nativeCanvas, 0f, 0f, this.size.width, android.graphics.Color.WHITE) }
+    }
+}
+
+/** The "m" with the slash cut through its stem (logo artwork, 92 by 62 inside a 100 by 100 box). */
+object MPCutLogo {
+    private const val DATA = "M4 20 H21 L4 43Z M4 51 L21 28 Q28 18 40 18 Q53 18 58 29 Q66 18 78 18 Q96 18 96 40 V80 " +
+        "H78 V44 Q78 34 70 34 Q60 34 60 47 V80 H42 V44 Q42 34 33 34 Q22 34 22 47 V80 H4Z"
+    private val shape: android.graphics.Path by lazy {
+        androidx.core.graphics.PathParser.createPathFromPathData(DATA).apply { fillType = android.graphics.Path.FillType.EVEN_ODD }
+    }
+
+    /** Draws the "m" centred in the square at left/top, 0.6875 of its width, as on the app icon. */
+    fun draw(canvas: android.graphics.Canvas, left: Float, top: Float, size: Float, color: Int) {
+        val k = size * 0.6875f / 92f
+        canvas.save()
+        canvas.translate(left + size / 2, top + size / 2)
+        canvas.scale(k, k)
+        canvas.translate(-50f, -49f)
+        canvas.drawPath(shape, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { this.color = color })
+        canvas.restore()
+    }
 }
 
 val MPTopBarButton = 44.dp

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The MiniPod "m", 50dp wide in the middle of the 108dp icon, so every launcher shape keeps it whole. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.5435"
+        android:scaleY="0.5435"
+        android:translateX="26.826"
+        android:translateY="27.369">
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M4 20 H21 L4 43Z M4 51 L21 28 Q28 18 40 18 Q53 18 58 29 Q66 18 78 18 Q96 18 96 40 V80 H78 V44 Q78 34 70 34 Q60 34 60 47 V80 H42 V44 Q42 34 33 34 Q22 34 22 47 V80 H4Z" />
+    </group>
+</vector>

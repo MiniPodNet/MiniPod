@@ -530,14 +530,11 @@ object ClipVideoMaker {
         canvas.drawRect(0f, 0f, W.toFloat(), H.toFloat(), paint)
     }
 
-    /** The M mark: an orange tile with a dark M. */
+    /** The MiniPod "m", white on a black tile, as the app icon. */
     private fun logo(canvas: Canvas, left: Float, top: Float, size: Float) {
-        val tile = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(left, top, left + size, top + size, 0xFFFFB04D.toInt(), 0xFFE8740C.toInt(), Shader.TileMode.CLAMP)
-        }
-        canvas.drawRoundRect(RectF(left, top, left + size, top + size), size * 0.26f, size * 0.26f, tile)
-        val m = bold(size * 0.56f, 0xFF1A0D00.toInt()).apply { typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); textAlign = Paint.Align.CENTER }
-        canvas.drawText("M", left + size / 2, top + size / 2 - (m.ascent() + m.descent()) / 2, m)
+        canvas.drawRoundRect(RectF(left, top, left + size, top + size), size * 0.26f, size * 0.26f,
+            Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF000000.toInt() })
+        MPCutLogo.draw(canvas, left, top, size, 0xFFFFFFFF.toInt())
     }
 
     private fun centered(canvas: Canvas, text: String, cy: Float, paint: TextPaint, width: Float = 620f) {
