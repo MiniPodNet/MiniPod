@@ -33,7 +33,7 @@ const sync = (pk: string) => {
   if (pk) void reconcile(pk)
   // Removals left over from "Delete everything": there's no account to ask with now, and none is
   // needed (holding the subscription is proof enough), so a key made for this alone signs them.
-  else if (pendingOff().length) inOrder(async () => { for (const t of pendingOff()) await remove(t, undefined, true) })
+  else if (pendingOff().length) inOrder(async () => { for (const e of pendingOff()) await retryRemoval(e, true) })
 }
 useAuth.subscribe((s, before) => { if (s.pubkey !== before.pubkey) sync(s.pubkey) })
 queueMicrotask(() => sync(useAuth.getState().pubkey))
@@ -61,13 +61,19 @@ async function registration(): Promise<ServiceWorkerRegistration | null> {
 
 const fromB64url = (s: string) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
 
+/** Each is a subscription, or "subscription<TAB>account" for only that account's sign-up. */
 const pendingOff = () => load<string[]>(PENDING_OFF, [])
 /** Removal that survives a lost connection: kept until the server confirms it. With `account`, only
  *  that account's sign-up is removed (when another takes over); without, whatever this browser has. */
 async function remove(token: string, account?: string, anonymous = false) {
-  if (!account) save(PENDING_OFF, [...pendingOff().filter(t => t !== token), token].slice(-10))
+  const entry = account ? `${token}\t${account}` : token
+  save(PENDING_OFF, [...pendingOff().filter(e => e !== entry), entry].slice(-10))
   const ok = await post('/push/unregister', account ? { token, pubkey: account } : { token }, anonymous)
-  if (ok && !account) save(PENDING_OFF, pendingOff().filter(t => t !== token))
+  if (ok) save(PENDING_OFF, pendingOff().filter(e => e !== entry))
+}
+const retryRemoval = (entry: string, anonymous = false) => {
+  const [token, account] = entry.split('\t')
+  return remove(token, account || undefined, anonymous)
 }
 
 /** Sign-ups and removals go to the server one at a time, in the order they were made, so a slow one
@@ -87,7 +93,7 @@ function inOrder<T>(work: () => Promise<T>): Promise<T> {
 function reconcile(pk: string) {
   return inOrder(async () => {
     if (me() !== pk) return
-    for (const t of pendingOff()) await remove(t)
+    for (const e of pendingOff()) await retryRemoval(e)
     const reg = pushSupported() ? await registration() : null
     const sub = await reg?.pushManager.getSubscription().catch(() => null)
     const owner = load<string>(OWNER, '')

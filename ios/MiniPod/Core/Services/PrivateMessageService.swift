@@ -451,13 +451,14 @@ final class PrivateMessageService {
 
         var opened = Set<String>()
         var noAnswer = 0   // requests in a row the signer app left unanswered
+        var unopened = 0   // notes the signer didn't open: the check isn't complete until it has
         var rumors: [String: Rumor] = [:]
         for await batch in batches {
             var new: [Rumor] = []
             for wrap in batch where opened.insert(wrap.id).inserted
                 && wrap.tags.contains(where: { $0.count > 1 && $0[0] == "p" && $0[1] == me }) {
                 let known = openedRumor(wrap.id, me: me)
-                if known == nil, noAnswer >= 2 { continue }
+                if known == nil, noAnswer >= 2 { unopened += 1; continue }
                 var rumor = known ?? nil
                 if known == nil {
                     do {
@@ -467,8 +468,10 @@ final class PrivateMessageService {
                     } catch let error as NIP46Error where error.signerIsAway {
                         // Asking for every other note as well would only wait as long each time.
                         noAnswer += 1
+                        unopened += 1
                         continue
                     } catch is CancellationError {
+                        unopened += 1
                         continue
                     } catch {}
                     rememberOpened(wrap.id, rumor, me: me)
@@ -479,7 +482,7 @@ final class PrivateMessageService {
             if !new.isEmpty { await arrived?(new) }
         }
         // Nil when the signer app didn't answer too: the notes left unopened are asked for again.
-        return await everything == nil || noAnswer >= 2 ? nil : Array(rumors.values)
+        return await everything == nil || unopened > 0 ? nil : Array(rumors.values)
     }
 
     /// The user's most recent old NIP-04 messages with anyone, so chats from before NIP-17

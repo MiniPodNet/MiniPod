@@ -116,6 +116,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import net.minipod.android.core.audio.AudioPlayer
 import net.minipod.android.core.auth.KeyManager
+import net.minipod.android.core.auth.LoginMethod
 import net.minipod.android.core.nostr.nips.Nip17
 import net.minipod.android.core.services.BlockList
 import net.minipod.android.domain.models.AudioPost
@@ -176,6 +177,8 @@ class MPPrivateArea(val store: PrivateChatStore, private val keyManager: KeyMana
     val inConversation get() = peer != null || groupId != null
 
     fun signer() = keyManager.makePrivateSigner().getOrNull()
+    /** Signed in through a signer app, which has to open each private note. */
+    val usesSignerApp: Boolean get() = keyManager.loginMethod.value.let { it == LoginMethod.AMBER || it == LoginMethod.BUNKER }
 
     /** For friends who aren't on MiniPod yet: a link that opens a chat with you. */
     val inviteText: String get() = "Send me voice notes on MiniPod: https://minipod.net/u/${keyManager.publicKeyNpub.value}"
@@ -487,7 +490,8 @@ private fun ChatsList(area: MPPrivateArea, follows: Set<String>, player: AudioPl
             // "No chats" only once the inbox was really read.
             if (store.isLoading && !store.hasChecked) Checking()
             else if (store.couldNotCheck && !store.hasChecked)
-                Text("Couldn't check your chats. MiniPod will try again in a moment.", fontSize = 14.5.sp, color = LocalMPPalette.current.secondaryText,
+                Text(if (area.usesSignerApp) "Couldn't open your chats. Your signer app may need you to allow MiniPod to read private notes. MiniPod will try again in a moment."
+                    else "Couldn't check your chats. MiniPod will try again in a moment.", fontSize = 14.5.sp, color = LocalMPPalette.current.secondaryText,
                     textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 60.dp))
             else Welcome()
             return@Column

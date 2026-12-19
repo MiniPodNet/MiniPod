@@ -41,12 +41,12 @@ class SessionCleaner(
 
     /**
      * Deletes what this phone keeps for one account that has signed out: chats, the notes decrypted to
-     * play, lists and what Ask remembers. False when some chats couldn't be deleted.
+     * play, lists and what Ask remembers. False when some chats or drafts couldn't be deleted.
      */
     suspend fun forget(pubkey: String): Boolean = withContext(kotlinx.coroutines.NonCancellable) {
         if (pubkey.length != 64) return@withContext true
-        draftStore.forget(pubkey)
-        val gone = privateChats.forget(pubkey)
+        val draftsGone = draftStore.forget(pubkey)
+        val gone = privateChats.forget(pubkey) && draftsGone
         net.minipod.android.core.audio.VoiceNoteText.clear()
         listOf("minipod_contacts", "minipod_profiles", "mp2").forEach { name ->
             val prefs = appContext.getSharedPreferences(name, android.content.Context.MODE_PRIVATE)
@@ -71,7 +71,7 @@ class SessionCleaner(
         keyManager.removeAllAccounts()
         listenHistory.clear()
         blockList.clearAll()
-        draftStore.deleteAll()
+        val draftsGone = draftStore.deleteAll()
         ecash.deleteAll()
         net.minipod.android.core.nostr.MPDeletedClips.clear()
         net.minipod.android.core.nostr.MPReportedClips.clear()
@@ -93,6 +93,6 @@ class SessionCleaner(
         // Last: closing the group chats can take a while, and nothing else should wait for it.
         val chatsGone = privateChats.forgetAll()
         // A key the phone wouldn't delete counts as not done (it's deleted at the next start).
-        return chatsGone && !keyManager.keysLeftBehind
+        return chatsGone && draftsGone && !keyManager.keysLeftBehind
     }
 }

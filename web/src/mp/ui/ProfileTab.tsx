@@ -176,7 +176,7 @@ function Drafts() {
   if (open) return (
     <>
       <PostPanel recording={open.recording} initial={open.draft} failed={!!error} onError={setError} isDraft
-        onDone={() => { URL.revokeObjectURL(open.recording.url); void deleteDraft(open.draft.id); setError(''); setOpen(null) }} />
+        onDone={() => { URL.revokeObjectURL(open.recording.url); void deleteDraft(open.draft.id).then(gone => { if (!gone) toast("Posted. The draft couldn't be deleted, so it's still in your drafts", 'error') }); setError(''); setOpen(null) }} />
       {error && <div className="error" role="alert">{error}</div>}
       <button type="button" className="btn plain press" onClick={() => { sidePlayer.pause(); setError(''); setOpen(null) }}>Back to drafts</button>
     </>
@@ -200,7 +200,7 @@ function DraftRow({ draft, onPost }: { draft: Draft; onPost: (r: Recording) => v
       <button type="button" className="press" style={{ height: 36, padding: '0 14px', borderRadius: 18, background: 'var(--accent)', color: 'var(--on-accent)', fontSize: 14, fontWeight: 600 }}
         onClick={() => void get().then(b => { if (b) { sidePlayer.pause(); onPost({ blob: b, duration: draft.duration, url: URL.createObjectURL(b), name: draft.title || 'Draft' }) } })}>Post</button>
       <button type="button" className="press dim" aria-label="Delete draft" style={{ width: 40, height: 40, display: 'grid', placeItems: 'center' }}
-        onClick={() => openSheet({ type: 'actions', title: 'Delete this draft?', actions: [{ label: 'Delete', destructive: true, run: () => void deleteDraft(draft.id).then(() => toast('Draft deleted')) }] })}><Trash2 size={17} /></button>
+        onClick={() => openSheet({ type: 'actions', title: 'Delete this draft?', actions: [{ label: 'Delete', destructive: true, run: () => void deleteDraft(draft.id).then(gone => gone ? toast('Draft deleted') : toast("The draft couldn't be deleted. Try again", 'error')) }] })}><Trash2 size={17} /></button>
     </div>
   )
 }

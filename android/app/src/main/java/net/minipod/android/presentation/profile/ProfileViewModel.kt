@@ -140,9 +140,11 @@ class ProfileViewModel(
         }
     }
 
-    fun deleteDraft(draftId: String) {
-        draftStore.deleteDraft(draftId)
+    /** True once the draft is really gone. */
+    fun deleteDraft(draftId: String): Boolean {
+        val gone = draftStore.deleteDraft(draftId)
         _uiState.value = _uiState.value.copy(drafts = draftStore.loadDrafts())
+        return gone
     }
 
     fun publishDraft(draftId: String, onResult: (String, Boolean) -> Unit = { _, _ -> }) {

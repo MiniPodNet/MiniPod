@@ -284,7 +284,7 @@ private fun HomePage(settingsVM: SettingsViewModel, onOpen: (SettingsPage) -> Un
             val deleted = !deletingChats || cleaner.forget(account)
             toasts.show(
                 if (keysLeft) "Signed out, but this phone wouldn't delete the key yet. MiniPod finishes deleting it the next time it opens."
-                else if (!deleted) "Signed out, but some chats couldn't be deleted" else if (switched) "Signed out. Switched to your other account" else "Signed out",
+                else if (!deleted) "Signed out, but some chats or drafts couldn't be deleted yet" else if (switched) "Signed out. Switched to your other account" else "Signed out",
                 if (deleted && !keysLeft) ToastType.Info else ToastType.Error)
             onDone()
         }

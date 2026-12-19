@@ -102,11 +102,6 @@ class KeyManager(
     private val accountListeners = mutableListOf<(String, String) -> Unit>()
     fun addAccountListener(listener: (String, String) -> Unit) { synchronized(accountListeners) { accountListeners += listener } }
 
-    init {
-        loadSaved()
-        scope.launch { loadStoredKey() }
-    }
-
     // ── Accounts on this phone ────────────────────────────────────────────
 
     /**
@@ -121,6 +116,11 @@ class KeyManager(
     private var signedOut: Set<String>
         get() = signedOutPrefs.getStringSet("accounts", emptySet()).orEmpty().toSet()
         set(value) { signedOutPrefs.edit().putStringSet("accounts", value).commit() }
+
+    init {
+        loadSaved()
+        scope.launch { loadStoredKey() }
+    }
 
     private fun loadSaved() {
         saved = keystoreService.load(KEY_ACCOUNTS)
@@ -220,7 +220,9 @@ class KeyManager(
         logout()
         // The list of accounts (with their keys) stayed: none of them may open again by itself.
         if (!listGone) { keysLeftBehind = true; signedOut = signedOut + all }
-        all.forEach { keystoreService.update(save = emptyMap(), remove = listOf("$KEY_NWC_URI.$it")) }
+        // A wallet connection holds a secret: if it couldn't be deleted, say so like a key left behind.
+        val walletsGone = keystoreService.update(save = emptyMap(), remove = all.map { "$KEY_NWC_URI.$it" })
+        if (!walletsGone) keysLeftBehind = true
         appContext.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE).edit().apply {
             all.forEach { remove("$KEY_LIGHTNING.$it") }
         }.apply()

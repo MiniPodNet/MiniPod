@@ -4,6 +4,7 @@
 import { create } from 'zustand'
 import type { Recording } from '../core/recorder'
 import { finishWipe, load, save } from '../core/storage'
+import { sidePlayer } from '../core/player'
 import { accounts, useAuth } from './auth'
 
 export interface Draft { id: string; duration: number; title: string; description: string; tags: string[]; createdAt: number; language?: string
@@ -79,19 +80,36 @@ export async function saveDraft(recording: Recording, info: { title: string; tag
   }
   useDrafts.setState({ drafts })
 }
-/** The audio of one of your own drafts; nothing for anyone else's. */
-export const draftBlob = (id: string): Promise<Blob | undefined> =>
-  mine(id) ? store('readonly', s => s.get(id) as IDBRequest<Blob | undefined>).catch(() => undefined) : Promise.resolve(undefined)
-export async function deleteDraft(id: string) {
-  if (!mine(id)) return
-  await removeDraft(id)
+/** The audio of one of your own drafts; nothing for anyone else's. Checked again once read: the
+ *  account may have changed while the browser was reading it. */
+export async function draftBlob(id: string): Promise<Blob | undefined> {
+  const owner = useAuth.getState().pubkey
+  if (!mine(id)) return undefined
+  const blob = await store('readonly', s => s.get(id) as IDBRequest<Blob | undefined>).catch(() => undefined)
+  return useAuth.getState().pubkey === owner && mine(id) ? blob : undefined
 }
-/** True once both the recording and its place in the list are gone. */
+/** True once the draft is really gone. */
+export async function deleteDraft(id: string): Promise<boolean> {
+  if (!mine(id)) return false
+  return removeDraft(id)
+}
+/** True once both the recording and its place in the list are gone. If the recording couldn't be
+ *  deleted, it stays in the list: that's how it's found to delete again, by hand or at sign-out. */
 async function removeDraft(id: string): Promise<boolean> {
   const audioGone = await store('readwrite', s => s.delete(id)).then(() => true, () => false)
-  write(latest().filter(d => d.id !== id))
-  return audioGone && !load<Draft[]>(KEY, []).some(d => d.id === id)
+  if (!audioGone) return false
+  const drafts = latest().filter(d => d.id !== id)
+  write(drafts)
+  return !load<Draft[]>(KEY, []).some(d => d.id === id)
 }
+
+// A draft playing when the account changes stops: it belongs to the account that was in use.
+let draftsFor = useAuth.getState().pubkey
+useAuth.subscribe(s => {
+  if (s.pubkey === draftsFor) return
+  draftsFor = s.pubkey
+  if (sidePlayer.snapshot().key.startsWith('draft:')) sidePlayer.stop()
+})
 /** One account's drafts, when it signs out and deletes its things. True once all of them are gone. */
 export async function forgetDrafts(owner: string): Promise<boolean> {
   let all = true

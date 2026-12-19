@@ -203,7 +203,7 @@ function FriendsClipsRow({ first, count }: { first: Message; count: number }) {
 function Welcome({ loading, failed }: { loading: boolean; failed: boolean }) {
   if (loading) return <div className="stack center dim" role="status" style={{ padding: 40, gap: 12, alignItems: 'center', fontSize: 14.5 }}><Spinner />Checking for your chats…</div>
   if (failed) return <div className="stack center dim" style={{ padding: 40, gap: 14, alignItems: 'center', fontSize: 14.5 }}>
-    Couldn't check your chats.<button type="button" className="btn glass press" style={{ width: 'auto', padding: '0 22px' }} onClick={() => void refreshChats(true)}>Try again</button>
+    {useAuth.getState().login?.type === 'nsec' ? "Couldn't check your chats." : "Couldn't open your chats. Your signer may need you to allow MiniPod to read private notes."}<button type="button" className="btn glass press" style={{ width: 'auto', padding: '0 22px' }} onClick={() => void refreshChats(true)}>Try again</button>
   </div>
   const steps = ['Start a chat with one person or a group.', 'Hold the button and talk. Let go to send.', "Notes from people you don't follow wait in Requests."]
   return (
@@ -509,7 +509,9 @@ function HoldPill({ rec, small }: { rec: ReturnType<typeof useRecorder>; small?:
         rec.setHolding(false)
         if (p.started) { if (Date.now() - p.at >= 500) { if (rec.recording) void rec.finish(); else rec.cancelWanted() } } else if (rec.recording) void rec.finish()
       }}
-      onPointerCancel={() => { pressed.current = null; rec.setHolding(false) }}
+      // The browser took the press away (a call, a scroll, the screen locking): a recording this press
+      // started is dropped and the mic let go. One already running from a tap carries on, as shown.
+      onPointerCancel={() => { const p = pressed.current; pressed.current = null; rec.setHolding(false); if (p?.started) rec.reset() }}
       onContextMenu={e => e.preventDefault()}
       onClick={e => { if (e.detail === 0) { if (rec.recording) void rec.finish(); else void rec.start() } }}
     >

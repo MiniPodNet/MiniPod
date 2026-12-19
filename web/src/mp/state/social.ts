@@ -246,9 +246,15 @@ export async function clipsById(ids: string[]): Promise<Clip[]> {
 // MARK: Likes and reposts. Taking one back is a NIP-09 deletion of every one this account sent.
 
 async function takeBack(kinds: number[], targetId: string): Promise<boolean> {
-  const { events, complete } = await pool.queryStatus([{ authors: [me()], kinds, '#e': [targetId], limit: 20 }], { timeout: 5000, quorum: 0.6 })
-  if (!events.length) return complete
+  // Bound to the account that asked: the search waits, and the deletion is only ever signed by
+  // the author of what it deletes.
+  const author = me()
+  if (!author) return false
+  const found = await pool.queryStatus([{ authors: [author], kinds, '#e': [targetId], limit: 20 }], { timeout: 5000, quorum: 0.6 })
+  const events = found.events.filter(e => e.pubkey === author)
+  if (!events.length) return found.complete
   return !!(await publish({
+    as: author,
     kind: Kind.deletion, content: '',
     tags: [...events.map(e => ['e', e.id]), ...[...new Set(events.map(e => String(e.kind)))].map(k => ['k', k])],
   }))

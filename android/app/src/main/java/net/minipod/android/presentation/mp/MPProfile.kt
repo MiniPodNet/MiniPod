@@ -289,7 +289,7 @@ fun MPProfileScreen(
                             draft, playing = playback.currentPostId == draft.id && playback.isPlaying, current = playback.currentPostId == draft.id,
                             posting = vmState.publishingDraftId == draft.id, onPlay = { player.toggle(uri, draft.id) },
                             onPost = { vm.publishDraft(draft.id) { message, ok -> toasts.show(message, if (ok) ToastType.Success else ToastType.Error); if (ok) scope.launch { load() } } },
-                            onDelete = { vm.deleteDraft(draft.id); toasts.show("Draft deleted", ToastType.Info) }
+                            onDelete = { if (vm.deleteDraft(draft.id)) toasts.show("Draft deleted", ToastType.Info) else toasts.show("The draft couldn't be deleted. Try again", ToastType.Error) }
                         )
                     }
                 }

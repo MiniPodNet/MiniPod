@@ -761,7 +761,11 @@ server.on('connection', (app, request) => {
 // can't hand out the day's minutes again. Nothing about any person is kept here.
 const USAGE_DOC = () => `minipod_talk_usage/${new Date().toISOString().slice(0, 10)}`;
 let usageTimer = null;
+// False until today's saved totals were read (or are known not to exist). Until then nothing is
+// written: a failed read must never be followed by writing this process's smaller totals over them.
+let usageKnown = false;
 function saveUsage() {
+  if (!usageKnown) return;
   clearTimeout(usageTimer);
   usageTimer = setTimeout(() => {
     const today = new Date().toISOString().slice(0, 10);
@@ -775,16 +779,24 @@ function saveUsage() {
 }
 setInterval(saveUsage, 60_000).unref();
 async function loadUsage() {
-  const doc = await fs('GET', USAGE_DOC()).catch(() => null);
+  let doc;
+  try { doc = await fs('GET', USAGE_DOC()); } catch {
+    // Firestore unreachable or busy: "unknown", not "nothing used". Asked again shortly; whatever this
+    // process counts meanwhile is added to the saved totals once they're known.
+    setTimeout(() => void loadUsage(), 15_000).unref();
+    return;
+  }
   const n = (k) => Number(doc?.fields?.[k]?.integerValue || 0);
-  if (!doc) return;
   const today = new Date().toISOString().slice(0, 10);
-  usedToday(); usedMs = Math.max(usedMs, n('usedMs'));
+  usedToday(); usedMs += n('usedMs');
   if (issued.day !== today) { issued.day = today; issued.n = 0; }
-  issued.n = Math.max(issued.n, n('passes'));
-  webToday().searches = Math.max(webToday().searches, n('searches'));
+  issued.n += n('passes');
+  webToday().searches += n('searches');
+  usageKnown = true;
+  saveUsage();
 }
 for (const sig of ['SIGTERM', 'SIGINT']) process.once(sig, () => { clearTimeout(usageTimer); usageTimer = null;
+  if (!usageKnown) process.exit(0);
   const today = new Date().toISOString().slice(0, 10);
   fs('PATCH', USAGE_DOC(), { usedMs: { integerValue: String(usedToday()) }, passes: { integerValue: String(issued.day === today ? issued.n : 0) },
     searches: { integerValue: String(webToday().searches) }, at: { integerValue: String(Date.now()) } })

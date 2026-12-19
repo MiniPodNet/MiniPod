@@ -288,14 +288,15 @@ export async function fetchMessages(since: number | undefined, arrived: (soFar: 
   const soFar = (): Inbox => ({ messages: [...out.values()], reactions: [...reactions.values()].sort((a, b) => a.createdAt - b.createdAt), zaps: [...zaps.values()] })
   const opened = new Set<string>() // wraps, so each is decrypted once
   let noAnswer = 0 // requests in a row a signer app left unanswered
+  let unopened = 0 // notes the signer didn't open: the check isn't complete until it has
   const open = async (wrap: NostrEvent) => {
     if (opened.has(wrap.id) || !wrap.tags.some(t => t[0] === 'p' && t[1] === mine)) return
     const known = openedWraps.get(mine + wrap.id)
     // After two in a row, asking for every other note would only wait as long each time.
-    if (!known && noAnswer >= 2) return
+    if (!known && noAnswer >= 2) { unopened++; return }
     let rumor: Rumor | null | undefined = known
     if (!known) {
-      try { rumor = await unwrap(wrap); noAnswer = 0 } catch { noAnswer++; return }
+      try { rumor = await unwrap(wrap); noAnswer = 0 } catch { noAnswer++; unopened++; return }
     }
     opened.add(wrap.id)
     if (rumor && me() === mine) openedWraps.set(mine + wrap.id, rumor)
@@ -313,8 +314,8 @@ export async function fetchMessages(since: number | undefined, arrived: (soFar: 
     work = work.then(async () => { for (const wrap of wraps) await open(wrap); arrived(soFar()) })
   })
   await work
-  // Null when the signer didn't answer too: the notes left unopened are asked for again.
-  return answered && noAnswer < 2 ? soFar() : null
+  // Null when the signer left any note unopened too: the same period is asked for again.
+  return answered && unopened === 0 ? soFar() : null
 }
 
 // MARK: Voice note files (AES-256-GCM, 12-byte nonce, tag appended)

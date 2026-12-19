@@ -459,8 +459,11 @@ struct MPProfileView: View {
             }
             .buttonStyle(.plain)
             Button {
-                draftStore.delete(draft)
-                toastStore.show("Draft deleted", type: .info)
+                if draftStore.delete(draft) {
+                    toastStore.show("Draft deleted", type: .info)
+                } else {
+                    toastStore.show("The draft couldn't be deleted. Try again", type: .error)
+                }
             } label: {
                 Image(systemName: "trash").font(.system(size: 15)).foregroundColor(palette.secondaryText)
                     .frame(width: 40, height: 40)

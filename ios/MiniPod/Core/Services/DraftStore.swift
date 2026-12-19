@@ -18,6 +18,36 @@ final class DraftStore: ObservableObject {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         metaURL = docs.appendingPathComponent("sharp_drafts.json")
         load()
+        finishLeftoverDeletions()
+    }
+
+    // Deletions the phone refused (a locked or busy file) are remembered and tried again at each start
+    // until they're done. Outside the prefixes "Delete everything" clears, so they survive it.
+    private static let pendingForgetKey = "minipod.drafts.pendingForget"
+    private static let pendingEraseKey = "minipod.drafts.pendingErase"
+
+    /// Only what was due to go: drafts recorded since then are left alone.
+    private func finishLeftoverDeletions() {
+        let defaults = UserDefaults.standard
+        if let ids = defaults.stringArray(forKey: Self.pendingEraseKey) {
+            let left = Set(ids)
+            let done = remove(all.filter { left.contains($0.id) }) && removeStrays()
+            if done { defaults.removeObject(forKey: Self.pendingEraseKey) }
+            else { defaults.set(all.map(\.id).filter(left.contains), forKey: Self.pendingEraseKey) }
+        }
+        for account in defaults.stringArray(forKey: Self.pendingForgetKey) ?? [] { forget(account: account) }
+    }
+
+    /// Recordings in the drafts' place that no draft points to (left by an erase that didn't finish).
+    /// Every kept draft is in the list: saving one that can't be listed deletes its recording.
+    private func removeStrays() -> Bool {
+        let files = FileManager.default
+        let listed = Set(all.map { URL(fileURLWithPath: $0.fileURL).lastPathComponent })
+        let strays = ((try? files.contentsOfDirectory(at: metaURL.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("draft_") && !listed.contains($0.lastPathComponent) }
+        var done = true
+        for file in strays where (try? files.removeItem(at: file)) == nil && files.fileExists(atPath: file.path) { done = false }
+        return done
     }
 
     /// Called whenever the account in use changes. Older drafts don't say whose they are. Only once,
@@ -91,27 +121,55 @@ final class DraftStore: ObservableObject {
         show()
     }
 
-    /// Deletes one of your own drafts; anyone else's is left alone.
-    func delete(_ draft: DraftPost) {
-        guard let mine = all.first(where: { $0.id == draft.id && $0.owner == owner && !owner.isEmpty }) else { return }
-        remove([mine])
+    /// Deletes one of your own drafts; anyone else's is left alone. True once it's really gone.
+    @discardableResult
+    func delete(_ draft: DraftPost) -> Bool {
+        guard let mine = all.first(where: { $0.id == draft.id && $0.owner == owner && !owner.isEmpty }) else { return false }
+        return remove([mine])
     }
 
-    /// One account's drafts, when it signs out and deletes its things.
-    func forget(account: String) { remove(all.filter { $0.owner == account }) }
-
-    /// Every draft on this phone, whoever's.
-    func clearAll() {
-        remove(all)
-        try? FileManager.default.removeItem(at: metaURL)
+    /// One account's drafts, when it signs out and deletes its things. True once all are gone; if not,
+    /// the rest is deleted at the next start.
+    @discardableResult
+    func forget(account: String) -> Bool {
+        let done = remove(all.filter { $0.owner == account })
+        var pending = Set(UserDefaults.standard.stringArray(forKey: Self.pendingForgetKey) ?? [])
+        if done { pending.remove(account) } else { pending.insert(account) }
+        UserDefaults.standard.set(Array(pending), forKey: Self.pendingForgetKey)
+        return done
     }
 
-    private func remove(_ gone: [DraftPost]) {
-        for draft in gone { try? FileManager.default.removeItem(atPath: draft.fileURL) }
-        let ids = Set(gone.map(\.id))
+    /// Every draft on this phone, whoever's, including any recording the list lost track of. True once
+    /// all are gone; if not, the list keeps what's left and the rest is deleted at the next start.
+    @discardableResult
+    func clearAll() -> Bool {
+        let files = FileManager.default
+        var done = remove(all)
+        if !removeStrays() { done = false }
+        if all.isEmpty, (try? files.removeItem(at: metaURL)) == nil, files.fileExists(atPath: metaURL.path) { done = false }
+        if done {
+            UserDefaults.standard.removeObject(forKey: Self.pendingEraseKey)
+            UserDefaults.standard.removeObject(forKey: Self.pendingForgetKey)
+        } else {
+            // What's still listed, by id; strays are found again at the next start.
+            UserDefaults.standard.set(all.map(\.id), forKey: Self.pendingEraseKey)
+        }
+        return done
+    }
+
+    /// A draft whose recording couldn't be deleted stays in the list: that's how it's found to delete
+    /// again, by hand or at sign-out. True once every one is gone, list included.
+    @discardableResult
+    private func remove(_ gone: [DraftPost]) -> Bool {
+        let files = FileManager.default
+        let deleted = gone.filter { draft in
+            (try? files.removeItem(atPath: draft.fileURL)) != nil || !files.fileExists(atPath: draft.fileURL)
+        }
+        let ids = Set(deleted.map(\.id))
         all.removeAll { ids.contains($0.id) }
-        try? persist()
+        let saved = (try? persist()) != nil
         show()
+        return saved && deleted.count == gone.count
     }
 
     /// Device-only: not copied to iCloud or a computer backup.

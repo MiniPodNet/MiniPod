@@ -108,7 +108,9 @@ export function MicButton({ rec, size, label, bold }: { rec: Rec; size: number; 
         // A short press is a tap: keep recording until the next tap.
         if (p.started) { if (held >= 500) { if (rec.recording) void rec.finish(); else rec.cancelWanted() } } else if (rec.recording) void rec.finish()
       }}
-      onPointerCancel={() => { pressed.current = null; rec.setHolding(false) }}
+      // The browser took the press away (a call, a scroll, the screen locking): a recording this press
+      // started is dropped and the mic let go. One already running from a tap carries on, as shown.
+      onPointerCancel={() => { const p = pressed.current; pressed.current = null; rec.setHolding(false); if (p?.started) rec.reset() }}
       onContextMenu={e => e.preventDefault()}
       onClick={e => { if (e.detail === 0) { if (recording) void rec.finish(); else void rec.start() } }}
     >

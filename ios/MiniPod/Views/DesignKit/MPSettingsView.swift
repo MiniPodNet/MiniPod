@@ -204,11 +204,11 @@ struct MPSettingsView: View {
         FeedCache.shared.clearAll()
         let switched = keyManager.logout()
         let keysLeft = keyManager.keysLeftBehind
-        if deletingChats { draftStore.forget(account: account) }
+        let draftsGone = deletingChats ? draftStore.forget(account: account) : true
         Task {
-            let deleted = deletingChats ? await LocalDataEraser.forget(account) : true
+            let deleted = (deletingChats ? await LocalDataEraser.forget(account) : true) && draftsGone
             toastStore.show(keysLeft ? "Signed out, but this phone wouldn't delete the key yet. MiniPod finishes deleting it the next time it opens."
-                            : !deleted ? "Signed out, but some chats couldn't be deleted"
+                            : !deleted ? "Signed out, but some chats or drafts couldn't be deleted yet"
                             : switched ? "Signed out. Switched to your other account" : "Signed out", type: deleted && !keysLeft ? .info : .error)
             dismiss()
         }
@@ -902,7 +902,7 @@ enum LocalDataEraser {
         settings.clearPrivateAccountData()
         LegacyEcashRecovery.deleteAll()
         blockList.clearAll()
-        draftStore.clearAll()
+        let draftsGone = draftStore.clearAll()
         keyManager.removeAllAccounts()
         relayPool.disconnectAll()
         FeedCache.shared.clearAll()
@@ -940,7 +940,7 @@ enum LocalDataEraser {
         let chatsGone = await MarmotService.shared.forgetAll()
         clearUserDefaults(prefixes: ["minipod.private."])   // in case a chat was saved meanwhile
         // A key the Keychain wouldn't delete counts as not done (it's deleted at the next launch).
-        return chatsGone && !keyManager.keysLeftBehind
+        return chatsGone && draftsGone && !keyManager.keysLeftBehind
     }
 
     /// Deletes what this phone keeps for one account that has signed out: chats, the notes decrypted to

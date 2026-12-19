@@ -339,18 +339,20 @@ class PrivateMessageService(
         if (openedFor != me) { openedFor = me; openedWraps.clear() }
         val opened = mutableSetOf<String>()
         var noAnswer = 0   // requests in a row a signer elsewhere left unanswered
+        var unopened = 0   // notes the signer didn't open: the check isn't complete until it has
         val rumors = mutableMapOf<String, Rumor>()
         for (batch in batches) {
             val new = mutableListOf<Rumor>()
             for (wrap in batch) {
                 if (!opened.add(wrap.id) || wrap.tags.none { it.size > 1 && it[0] == "p" && it[1] == me }) continue
                 if (wrap.id !in openedWraps) {
-                    if (noAnswer >= 2) continue
+                    if (noAnswer >= 2) { unopened++; continue }
                     val found = try { Nip59.unwrap(wrap, signer).also { noAnswer = 0 } }
                         catch (e: kotlinx.coroutines.CancellationException) { throw e }
                         // Asking for every other note as well would only wait as long each time.
-                        catch (e: Nip46Client.SignerAway) { noAnswer++; continue }
-                        catch (e: net.minipod.android.core.auth.AmberSigner.NoAnswer) { continue }
+                        catch (e: Nip46Client.SignerAway) { noAnswer++; unopened++; continue }
+                        // Amber not allowed to open notes in the background: the same, not "nothing there".
+                        catch (e: net.minipod.android.core.auth.AmberSigner.NoAnswer) { noAnswer++; unopened++; continue }
                         catch (e: Exception) { null }
                     if (openedFor == me) openedWraps[wrap.id] = found?.takeIf { it.pubkey == me || me in it.values("p") }
                 }
@@ -360,7 +362,7 @@ class PrivateMessageService(
             if (new.isNotEmpty()) arrived(new)
         }
         // Null when the signer app didn't answer too: the notes left unopened are asked for again.
-        if (everything.await() == null || noAnswer >= 2) null else rumors.values.toList()
+        if (everything.await() == null || unopened > 0) null else rumors.values.toList()
     }
 
     /**

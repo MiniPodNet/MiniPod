@@ -1908,7 +1908,9 @@ struct ListenView: View {
                 if privateChats.isLoading && !privateChats.hasChecked {
                     checking
                 } else if privateChats.couldNotCheck && !privateChats.hasChecked {
-                    Text("Couldn't check your chats. Pull down to try again.")
+                    Text(keyManager.loginMethod == .bunker
+                         ? "Couldn't open your chats. Your signer app may need you to allow MiniPod to read private notes. Pull down to try again."
+                         : "Couldn't check your chats. Pull down to try again.")
                         .font(.system(size: 14.5)).foregroundColor(palette.secondaryText)
                         .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 60)
                 } else {

@@ -115,7 +115,7 @@ function configure(pk: string) {
   const saved = pk ? load<Saved | null>(keyFor(pk), null) : null
   useChats.setState({
     owner: pk, messages: saved?.messages ?? [], heard: new Set(saved?.heard ?? []), accepted: new Set(saved?.accepted ?? []),
-    localGroups: saved?.groups ?? {}, acceptedGroups: new Set(saved?.acceptedGroups ?? []), leftGroups: new Set(saved?.leftGroups ?? []), mutedGroups: new Set(saved?.mutedGroups ?? []), open: null, replyTo: null, waitingNote: null, sending: false, loaded: false, failed: false, loading: false, hearts: saved?.hearts ?? {}, zaps: saved?.zaps ?? {}, marmotInfo: {}, marmotHearts: {},
+    localGroups: saved?.groups ?? {}, acceptedGroups: new Set(saved?.acceptedGroups ?? []), leftGroups: new Set(saved?.leftGroups ?? []), mutedGroups: new Set(saved?.mutedGroups ?? []), open: null, replyTo: null, waitingNote: null, sending: (sendsUnderWay.get(pk) ?? 0) > 0, loaded: false, failed: false, loading: false, hearts: saved?.hearts ?? {}, zaps: saved?.zaps ?? {}, marmotInfo: {}, marmotHearts: {},
   })
   lastFetch = saved?.checkedAt ?? 0
 }
@@ -479,6 +479,14 @@ export function createGroup(name: string, members: string[]): string {
 }
 
 /** Sends a voice note to the open chat. */
+/** Sends under way, per account: "sending" shows only while one of the account in use is. */
+const sendsUnderWay = new Map<string, number>()
+const sendsChanged = (owner: string, by: number) => {
+  const n = (sendsUnderWay.get(owner) ?? 0) + by
+  if (n > 0) sendsUnderWay.set(owner, n); else sendsUnderWay.delete(owner)
+  if (useChats.getState().owner === owner) useChats.setState({ sending: n > 0 })
+}
+
 export async function sendToOpen(audio: Blob, duration: number) {
   const s = useChats.getState()
   if (!s.open) return
@@ -498,7 +506,7 @@ export async function sendToOpen(audio: Blob, duration: number) {
   // a result is only kept while the account that sent it is still the one in use.
   const owner = s.owner
   const here = () => !!owner && useChats.getState().owner === owner && me() === owner
-  useChats.setState({ sending: true })
+  sendsChanged(owner, 1)
   try {
     const open = s.open
     const group = open.kind === 'group' ? groups(s).find(x => x.id === open.id) : undefined
@@ -528,7 +536,7 @@ export async function sendToOpen(audio: Blob, duration: number) {
     const now2 = useChats.getState()
     useChats.setState({ messages: [m, ...now2.messages.filter(x => x.id !== m.id)], heard: new Set([...now2.heard, m.id]), ...(now2.replyTo === answers ? { replyTo: null } : {}) })
     persist()
-  } finally { useChats.setState({ sending: false }) }
+  } finally { sendsChanged(owner, -1) }
 }
 
 /** Drops a note recorded on the list of chats that wasn't sent. */
@@ -545,7 +553,9 @@ export async function sendWaitingNote(kind: 'person' | 'group', id: string): Pro
   openChat(kind, id)
   try {
     await sendToOpen(n.blob, n.duration)
-    dropWaitingNote()
+    // Only this note: by now another one (or another account's) may be waiting.
+    if (useChats.getState().waitingNote === n) dropWaitingNote()
+    else URL.revokeObjectURL(n.url)
     return true
   } catch (e) { toast((e as Error).message || "Couldn't send. Try again", 'error'); return false }
 }
