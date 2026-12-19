@@ -14,6 +14,8 @@ import WebSocket from 'ws';
 import http2 from 'node:http2';
 import { createSign, createPrivateKey, createPublicKey, randomUUID, createHash } from 'node:crypto';
 import { schnorr } from '@noble/curves/secp256k1';
+import dns from 'node:dns';
+import net from 'node:net';
 
 const PROJECT = process.env.GOOGLE_CLOUD_PROJECT || 'sharp-1e437';
 const APNS_TOPIC = process.env.APNS_TOPIC || 'net.minipod.ios';
@@ -96,7 +98,42 @@ function relayEvent(e, kinds) {
   return { id: e.id, pubkey: e.pubkey, kind: e.kind, created_at: e.created_at,
     tags: e.tags.filter((t) => Array.isArray(t) && typeof t[0] === 'string' && typeof t[1] === 'string') };
 }
-const openSocket = (url) => new WebSocket(url, { maxPayload: MAX_MESSAGE, handshakeTimeout: 15_000 });
+// Relays come from people's own lists, so the watcher only ever connects to the public internet:
+// never to this server's own network, the cloud's metadata service or other private addresses.
+// The check runs on the address actually connected to, so a name can't change after it.
+const PRIVATE = new net.BlockList();
+for (const [a, n] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15],
+  ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 3]]) PRIVATE.addSubnet(a, n, 'ipv4');
+for (const [a, n] of [['::', 128], ['::1', 128], ['64:ff9b::', 96], ['100::', 64], ['2001::', 32],
+  ['2001:db8::', 32], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) PRIVATE.addSubnet(a, n, 'ipv6');
+export const isPublicAddress = (ip) => {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);   // an IPv4 address written as IPv6
+  if (mapped) return isPublicAddress(mapped[1]);
+  if (/^::ffff:/i.test(ip)) return false;
+  const f = net.isIP(ip);
+  return f !== 0 && !PRIVATE.check(ip, f === 6 ? 'ipv6' : 'ipv4');
+};
+function publicLookup(host, options, cb) {
+  dns.lookup(host, { ...options, all: true }, (err, list) => {
+    if (err) return cb(err);
+    const ok = (list || []).filter((a) => isPublicAddress(a.address));
+    if (!ok.length) return cb(Object.assign(new Error('not a public address'), { code: 'ENOTPUBLIC' }));
+    return options.all ? cb(null, ok) : cb(null, ok[0].address, ok[0].family);
+  });
+}
+export function relayAllowed(url) {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'wss:' || u.username || u.password) return false;
+    const host = u.hostname.replace(/^\[|\]$/g, '');
+    return net.isIP(host) ? isPublicAddress(host) : /\./.test(host) && !/\.(local|internal|localhost|lan|home|corp)$/i.test(host) && host !== 'localhost';
+  } catch { return false; }
+}
+const openSocket = (url) => {
+  if (!relayAllowed(url)) throw new Error('relay not allowed');
+  return new WebSocket(url, { maxPayload: MAX_MESSAGE, handshakeTimeout: 15_000, lookup: publicLookup, followRedirects: false });
+};
 const inboxes = new Map(); // pubkey -> { relays, at }
 function oneQuery(url, filter, ms = 6000) {
   const kinds = filter.kinds || [];
@@ -122,7 +159,7 @@ async function inboxRelays(pubkey) {
   if (known && Date.now() - known.at < 6 * 3600_000) return known.relays;
   const found = (await Promise.all(LOOKUP_RELAYS.map((u) => oneQuery(u, { kinds: [10050], authors: [pubkey], limit: 1 })))).flat();
   const newest = found.filter((e) => e.pubkey === pubkey).sort((a, b) => b.created_at - a.created_at)[0];
-  const relays = (newest?.tags || []).filter((t) => t[0] === 'relay' && /^wss:\/\//.test(t[1])).map((t) => t[1].replace(/\/+$/, '')).slice(0, 6);
+  const relays = (newest?.tags || []).filter((t) => t[0] === 'relay' && relayAllowed(t[1])).map((t) => t[1].replace(/\/+$/, '')).slice(0, 6);
   inboxes.set(pubkey, { relays, at: Date.now() });
   return relays;
 }

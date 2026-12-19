@@ -25,8 +25,9 @@ final class FriendList: ObservableObject {
     @Published private(set) var friends: [String] = []
     @Published private(set) var isSaving = false
 
-    private let relayPool: RelayPool
-    private let keyManager: KeyManager
+    // Set once, in the init (which the app calls before the main actor runs), and never changed.
+    nonisolated(unsafe) private let relayPool: RelayPool
+    nonisolated(unsafe) private let keyManager: KeyManager
     private var owner = ""
     /// The list was read from relays, so saving can't replace a longer one with a stale copy.
     private var isLoaded = false

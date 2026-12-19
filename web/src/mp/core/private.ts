@@ -9,7 +9,7 @@ import { isAllowedRelay, now, publicHttps, type NostrEvent } from './nostr'
 import { pool } from './relays'
 import { uploadPrivateNote } from './blossom'
 import { bolt11AmountMsats } from '@/utils/bolt11'
-import { decrypt44, encrypt44, me, sign } from '../state/auth'
+import { decrypt44, encrypt44, me, sign, signAs } from '../state/auth'
 import { noteSent } from './push'
 
 export const CHAT_KIND = 14
@@ -142,9 +142,9 @@ export function parseZap(r: Rumor): ChatZap | null {
 const blurred = () => now() - Math.floor(Math.random() * (2 * 24 * 60 * 60))
 
 async function giftWrap(rumor: Rumor, recipient: string): Promise<NostrEvent> {
-  const sealed = await encrypt44(recipient, JSON.stringify(rumor))
-  if (me() !== rumor.pubkey) throw new Error('The account changed') // another account must never seal it
-  const seal = await sign({ kind: SEAL_KIND, created_at: blurred(), tags: [], content: sealed })
+  // Only the note's author may seal it: both steps refuse if another account is in use by then.
+  const sealed = await encrypt44(recipient, JSON.stringify(rumor), rumor.pubkey)
+  const seal = await sign({ kind: SEAL_KIND, created_at: blurred(), tags: [], content: sealed, as: rumor.pubkey })
   const throwaway = generateSecretKey()
   const content = nip44.encrypt(JSON.stringify(seal), nip44.getConversationKey(throwaway, recipient))
   return finalizeEvent({ kind: WRAP_KIND, created_at: blurred(), tags: [['p', recipient]], content }, throwaway) as NostrEvent
@@ -259,7 +259,7 @@ export async function ownInbox(): Promise<string[]> {
   if (existing.length && !isOld) return withDefaults(existing)
   if (me() !== mine) return DEFAULT_INBOX // another account took over; its own list is left alone
   try {
-    const event = await sign({ kind: INBOX_KIND, tags: DEFAULT_INBOX.map(r => ['relay', r]), content: '' })
+    const event = await sign({ kind: INBOX_KIND, tags: DEFAULT_INBOX.map(r => ['relay', r]), content: '', as: mine })
     if (await pool.publish(event)) inboxCache.set(mine, { relays: DEFAULT_INBOX, at: now() })
   } catch { /* still read the defaults */ }
   return DEFAULT_INBOX
@@ -377,11 +377,11 @@ async function loadFrom(url: string, file: FileRef): Promise<Blob> {
 export class SendError extends Error {}
 
 /** Encrypts, then uploads. The servers only ever see scrambled bytes. */
-async function encryptAndUpload(audio: Blob, duration: number): Promise<{ url: string; tags: string[][] }> {
+async function encryptAndUpload(audio: Blob, duration: number, mine: string): Promise<{ url: string; tags: string[][] }> {
   const plain = new Uint8Array(await audio.arrayBuffer())
   const key = crypto.getRandomValues(new Uint8Array(32)), nonce = crypto.getRandomValues(new Uint8Array(12))
   const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce as BufferSource }, await aesKey(key, 'encrypt'), plain as BufferSource))
-  const urls = await uploadPrivateNote(new Blob([data], { type: 'application/octet-stream' }), sign).catch(() => [])
+  const urls = await uploadPrivateNote(new Blob([data], { type: 'application/octet-stream' }), signAs(mine)).catch(() => [])
   if (!urls.length) throw new SendError("The voice note couldn't be uploaded. Check your connection and try again.")
   return { url: urls[0], tags: [
     ['file-type', (audio.type || 'audio/mp4').split(';')[0]], ['encryption-algorithm', 'aes-gcm'],
@@ -405,7 +405,8 @@ export async function sendVoiceNote(audio: Blob, duration: number, recipients: s
   const inboxes = new Map(await Promise.all(others.map(async p => [p, await deliveryRelays(p)] as const)))
   const mineInbox = await ownInbox()
 
-  const file = await encryptAndUpload(audio, duration)
+  if (me() !== mine) throw new SendError('The account changed, so nothing was sent.')
+  const file = await encryptAndUpload(audio, duration, mine)
   if (me() !== mine) throw new SendError('The account changed, so nothing was sent.')
   const tags = [
     ...others.map(p => ['p', p]), ...file.tags,
@@ -448,7 +449,7 @@ export class FriendsClip {
 export async function sendToFriends(clip: FriendsClip, progress: (sent: number) => void): Promise<Message> {
   const mine = me()
   if (mine !== clip.sender || !clip.friends.length) throw new SendError('Choose someone to send the clip to.')
-  const file = clip.file ??= await encryptAndUpload(clip.audio, clip.duration)
+  const file = clip.file ??= await encryptAndUpload(clip.audio, clip.duration, mine)
   const rumor = (person: string, tag: string[]) =>
     makeRumor(mine, FILE_KIND, [['p', person], ...file.tags, tag, ...(clip.title ? [['title', clip.title]] : [])], file.url, clip.createdAt)
   const waiting = clip.waiting
@@ -539,8 +540,10 @@ export async function sendReaction(m: Message, content: string): Promise<boolean
 
 /** A zap on a note, told only to the room. The payment went straight from the wallet to the person;
  *  no zap receipt is published, so nobody outside the chat learns who paid whom. */
-export async function sendZapNote(m: Message, sats: number, invoice: string): Promise<ChatZap | null> {
-  const mine = me()
+export async function sendZapNote(m: Message, sats: number, invoice: string, payer: string): Promise<ChatZap | null> {
+  // Told as the person who paid, never as an account switched to while the payment went through.
+  const mine = payer
+  if (me() !== mine) return null
   const others = m.participants.filter(p => p !== mine).sort()
   const tags = [...others.map(p => ['p', p]), ['e', m.id], [ZAP_TAG, String(sats)], ['bolt11', invoice],
     ...(m.groupId ? [[GROUP_TAG, m.groupId]] : []), ...(m.subject ? [['subject', m.subject]] : []), ...aboutClip(m)]

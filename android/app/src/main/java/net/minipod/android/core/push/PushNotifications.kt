@@ -41,7 +41,7 @@ import java.util.concurrent.TimeUnit
  * phone's push token is left on MiniPod's bridge with the person's npub (proved with a NIP-98
  * event). A watcher then sends an empty message when a gift-wrapped note for that npub reaches a
  * relay; this phone looks for the note itself and shows the alert. The server never sees who sent
- * it or what it says. Turning notifications off or signing out removes the token right away.
+ * it or what it says. Turning notifications off or signing out removes the token (offline: once the server is reached).
  */
 object PushNotifications {
     const val ENABLED_KEY = "minipod.push.enabled"
@@ -69,7 +69,17 @@ object PushNotifications {
     private lateinit var prefs: SharedPreferences
     private lateinit var appContext: Context
     private var signer: EventSigner? = null
-    private var registeredFor: String? = null
+    /** The account this phone may be signed up for, kept across restarts. Set before the sign-up is
+     *  sent (it may land even if the answer is lost), so a later switch always removes it. */
+    private var registeredFor: String?
+        get() = prefs.getString(REGISTERED_FOR_KEY, null)
+        set(value) { prefs.edit().putString(REGISTERED_FOR_KEY, value).apply() }
+    /** The token last sent to the server, for removing it when Google's can't be read (offline). */
+    private var lastToken: String?
+        get() = prefs.getString(LAST_TOKEN_KEY, null)
+        set(value) { prefs.edit().putString(LAST_TOKEN_KEY, value).apply() }
+    private const val REGISTERED_FOR_KEY = "minipod.push.registeredFor"
+    private const val LAST_TOKEN_KEY = "minipod.push.lastToken"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val http = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
 
@@ -103,7 +113,19 @@ object PushNotifications {
         if (old != null && old.publicKeyHex != newSigner?.publicKeyHex && registeredFor == old.publicKeyHex) {
             registeredFor = null
             // Only the old account's sign-up: if this one signs up meanwhile, the server keeps it.
-            scope.launch { inOrder { currentToken()?.let { remove(it, old, account = old.publicKeyHex) } } }
+            scope.launch {
+                inOrder { (currentToken() ?: lastToken)?.let { remove(it, old, account = old.publicKeyHex) } }
+                // Nobody signed in now: this phone's token is retired too, so no alert can reach it
+                // even if the server never got the removal. A new one is made at the next sign-up.
+                if (newSigner == null) runCatching { FirebaseMessaging.getInstance().deleteToken().await() }.onSuccess { lastToken = null }
+            }
+        } else if (old == null && newSigner != null) {
+            // Just started: signed up last time for an account that isn't the one in use now.
+            val stale = registeredFor
+            if (stale != null && stale != newSigner.publicKeyHex) {
+                registeredFor = null
+                scope.launch { inOrder { (currentToken() ?: lastToken)?.let { remove(it, newSigner, account = stale) } } }
+            }
         }
         if (newSigner != null) scope.launch { inOrder { retryRemovals(newSigner) } }
         if (enabled && newSigner != null) scope.launch { register() }
@@ -131,21 +153,27 @@ object PushNotifications {
         val s = signer
         registeredFor = null
         scope.launch {
-            val token = currentToken()
+            // Offline, Google's token can't be read: the one last sent to the server is removed instead.
+            val token = currentToken() ?: lastToken
             if (token != null) inOrder { if (s != null) remove(token, s) else addPendingOff(token) }
+            lastToken = null
             runCatching { FirebaseMessaging.getInstance().deleteToken().await() }
             runCatching { FirebaseMessaging.getInstance().isAutoInitEnabled = false }
         }
     }
 
-    // Tokens whose removal didn't reach the server yet; tried again until it does.
+    // Removals that didn't reach the server yet; tried again until it confirms. Each is a token, and
+    // after an account switch also the account ("token<TAB>account"): then only that account's
+    // sign-up goes, so it never removes the one made for the account in use now.
     private const val PENDING_OFF_KEY = "minipod.push.pendingOff"
     private fun pendingOff(): List<String> = prefs.getString(PENDING_OFF_KEY, null)?.split("\n")?.filter { it.isNotBlank() }.orEmpty()
-    @Synchronized private fun addPendingOff(token: String) {
-        prefs.edit().putString(PENDING_OFF_KEY, (pendingOff() - token + token).takeLast(10).joinToString("\n")).apply()
+    private fun entry(token: String, account: String?) = if (account == null) token else "$token\t$account"
+    @Synchronized private fun addPendingOff(token: String, account: String? = null) {
+        val e = entry(token, account)
+        prefs.edit().putString(PENDING_OFF_KEY, (pendingOff() - e + e).takeLast(10).joinToString("\n")).commit()
     }
-    @Synchronized private fun dropPendingOff(token: String) {
-        prefs.edit().putString(PENDING_OFF_KEY, (pendingOff() - token).joinToString("\n")).apply()
+    @Synchronized private fun dropPendingOff(token: String, account: String? = null) {
+        prefs.edit().putString(PENDING_OFF_KEY, (pendingOff() - entry(token, account)).joinToString("\n")).commit()
     }
 
     /** Sign-ups and removals go to the server one at a time, in the order they were made, so a slow
@@ -156,14 +184,19 @@ object PushNotifications {
     /** Removal that survives a lost connection: kept until the server confirms it. With [account],
      *  only that account's sign-up is removed (after a switch); without, whatever this phone has. */
     private suspend fun remove(token: String, signer: EventSigner, account: String? = null) {
-        if (account == null) addPendingOff(token)
+        addPendingOff(token, account)
         val body = JSONObject().put("token", token).also { if (account != null) it.put("pubkey", account) }
-        if (post("/push/unregister", body, signer) && account == null) dropPendingOff(token)
+        if (post("/push/unregister", body, signer)) dropPendingOff(token, account)
     }
 
     private suspend fun retryRemovals(signer: EventSigner) {
         val mine = if (enabled) currentToken() else null
-        for (t in pendingOff()) if (t != mine) remove(t, signer) else dropPendingOff(t)
+        for (e in pendingOff()) {
+            val (t, account) = e.split("\t", limit = 2).let { it[0] to it.getOrNull(1) }
+            // This phone's own sign-up for the account in use stays.
+            if (t == mine && (account == null || account == signer.publicKeyHex)) dropPendingOff(t, account)
+            else remove(t, signer, account)
+        }
     }
 
     private suspend fun currentToken(): String? =
@@ -178,8 +211,11 @@ object PushNotifications {
             val s = signer ?: return@inOrder
             if (!enabled) return@inOrder
             dropPendingOff(t)
-            val ok = post("/push/register", JSONObject().put("platform", "android").put("token", t).put("env", "production"), s)
-            if (ok && signer?.publicKeyHex == s.publicKeyHex) registeredFor = s.publicKeyHex
+            // Google gave this phone a new token: the old one's sign-up goes.
+            lastToken?.takeIf { it != t }?.let { addPendingOff(it) }
+            lastToken = t
+            registeredFor = s.publicKeyHex
+            post("/push/register", JSONObject().put("platform", "android").put("token", t).put("env", "production"), s)
         }
     }
 

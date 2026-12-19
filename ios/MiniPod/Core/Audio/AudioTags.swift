@@ -6,7 +6,8 @@ import Foundation
 // isn't touched (nothing is re-encoded). Same rules as web audioTags.ts and Android AudioTags.kt.
 //
 // - MP4 / M4A / 3GP: tag boxes ("udta", "meta", "uuid", and any unknown top-level box) become empty
-//   "free" boxes, and the creation and change dates are zeroed.
+//   "free" boxes, padding ("free", "skip", "wide", FLAC padding) is zeroed in case it hides text,
+//   and the creation and change dates are zeroed.
 // - WAV: only "fmt ", "fact" and "data" stay; every other chunk becomes an empty "JUNK" chunk.
 // - AIFF: only "COMM", "SSND" and "FVER" stay; every other chunk becomes an empty "FLLR" chunk.
 // - CAF: only the chunks that describe and hold the sound stay; others become empty "free" chunks.
@@ -98,7 +99,7 @@ enum AudioTags {
 
     private static let mp4KeepTop: Set<String> = ["ftyp", "moov", "mdat", "free", "skip", "wide", "moof", "mfra", "sidx", "styp", "pdin"]
     private static let mp4Containers: Set<String> = ["moov", "trak", "mdia", "minf", "stbl", "edts", "dinf", "mvex", "moof", "traf", "mfra"]
-    private static let mp4Tags: Set<String> = ["udta", "meta", "uuid", "Xtra", "ilst"]
+    private static let mp4Tags: Set<String> = ["udta", "meta", "uuid", "Xtra", "ilst", "free", "skip", "wide"]
     private static let mp4Dated: Set<String> = ["mvhd", "tkhd", "mdhd"]
 
     private static func stripMP4(_ b: inout [UInt8], _ from: Int, _ to: Int, _ depth: Int) throws {
@@ -147,7 +148,7 @@ enum AudioTags {
         }
     }
 
-    private static let cafKeep: Set<String> = ["desc", "data", "pakt", "kuki", "chan", "free"]
+    private static let cafKeep: Set<String> = ["desc", "data", "pakt", "kuki", "chan"]
 
     private static func stripCAF(_ b: inout [UInt8]) throws {
         var at = 8
@@ -172,7 +173,7 @@ enum AudioTags {
             let last = b[at] & 0x80, type = b[at] & 0x7f
             let end = at + 4 + (Int(b[at + 1]) << 16 | Int(b[at + 2]) << 8 | Int(b[at + 3]))
             guard end <= b.count else { throw AudioTagsError() }
-            if type != 0, type != 1, type != 3 { b[at] = last | 1; zero(&b, at + 4, end) }
+            if type != 0, type != 3 { b[at] = last | 1; zero(&b, at + 4, end) }
             at = end
             if last != 0 { break }
         }

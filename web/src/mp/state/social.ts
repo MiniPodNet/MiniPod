@@ -123,9 +123,9 @@ async function send(a: Account, name: ListName, tags: string[][]): Promise<boole
   // Never older than the list it replaces, or relays would keep the old one.
   const at = Math.max(now(), list.at + 1)
   try {
-    const content = name === 'hidden' ? await encrypt44(a.pubkey, JSON.stringify(tags)) : list.content
+    const content = name === 'hidden' ? await encrypt44(a.pubkey, JSON.stringify(tags), a.pubkey) : list.content
     if (!current(a)) return false // another account took over; it must not sign this list
-    const event = await publish({ kind: KINDS[name], tags: name === 'hidden' ? [['d', PRIVATE_ID]] : tags, content, created_at: at })
+    const event = await publish({ kind: KINDS[name], tags: name === 'hidden' ? [['d', PRIVATE_ID]] : tags, content, created_at: at, as: a.pubkey })
     if (event) keep(a, name, { tags, content: list.content, at, loaded: true })
     return !!event
   } catch { return false }

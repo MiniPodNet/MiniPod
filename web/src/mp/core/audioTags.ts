@@ -4,7 +4,8 @@
 // isn't touched (nothing is re-encoded). Same rules as iOS AudioTags.swift and Android AudioTags.kt.
 //
 // - MP4 / M4A / 3GP: tag boxes ("udta", "meta", "uuid", and any unknown top-level box) become empty
-//   "free" boxes, and the creation and change dates are zeroed.
+//   "free" boxes, padding ("free", "skip", "wide", FLAC padding) is zeroed in case it hides text,
+//   and the creation and change dates are zeroed.
 // - WAV: only "fmt ", "fact" and "data" stay; every other chunk becomes an empty "JUNK" chunk.
 // - AIFF: only "COMM", "SSND" and "FVER" stay; every other chunk becomes an empty "FLLR" chunk.
 // - CAF: only the chunks that describe and hold the sound stay; others become empty "free" chunks.
@@ -78,7 +79,7 @@ function endWithoutTags(b: Uint8Array, start: number): number {
 
 const MP4_KEEP_TOP = new Set(['ftyp', 'moov', 'mdat', 'free', 'skip', 'wide', 'moof', 'mfra', 'sidx', 'styp', 'pdin'])
 const MP4_CONTAINERS = new Set(['moov', 'trak', 'mdia', 'minf', 'stbl', 'edts', 'dinf', 'mvex', 'moof', 'traf', 'mfra'])
-const MP4_TAGS = new Set(['udta', 'meta', 'uuid', 'Xtra', 'ilst'])
+const MP4_TAGS = new Set(['udta', 'meta', 'uuid', 'Xtra', 'ilst', 'free', 'skip', 'wide'])
 const MP4_DATED = new Set(['mvhd', 'tkhd', 'mdhd'])
 
 function stripMp4(b: Uint8Array, from: number, to: number, depth: number): Uint8Array {
@@ -128,7 +129,7 @@ function stripChunks(b: Uint8Array, bigEndian: boolean, keep: Set<string>, fille
   return b
 }
 
-const CAF_KEEP = new Set(['desc', 'data', 'pakt', 'kuki', 'chan', 'free'])
+const CAF_KEEP = new Set(['desc', 'data', 'pakt', 'kuki', 'chan'])
 
 function stripCaf(b: Uint8Array): Uint8Array {
   let at = 8
@@ -154,7 +155,7 @@ function stripFlac(b: Uint8Array): Uint8Array {
     const last = b[at] & 0x80, type = b[at] & 0x7f
     const end = at + 4 + ((b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3])
     if (end > b.length) throw new AudioTagsError()
-    if (type !== 0 && type !== 1 && type !== 3) { b[at] = last | 1; b.fill(0, at + 4, end) }
+    if (type !== 0 && type !== 3) { b[at] = last | 1; b.fill(0, at + 4, end) }
     at = end
     if (last) break
   }

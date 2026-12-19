@@ -304,4 +304,3 @@ export function MiniDots({ seed, columns = 9, rows = 4 }: { seed: number; column
   }
   return <svg className="minidots" width={w} height={h} aria-hidden="true">{dots}</svg>
 }
-

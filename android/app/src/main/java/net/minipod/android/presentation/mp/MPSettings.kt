@@ -278,11 +278,14 @@ private fun HomePage(settingsVM: SettingsViewModel, onOpen: (SettingsPage) -> Un
     fun signOut(deletingChats: Boolean) {
         val account = keyManager.publicKeyHex.value
         val switched = cleaner.signOut()
+        val keysLeft = keyManager.keysLeftBehind
         relayPool.ensureConnected()
         scope.launch {
             val deleted = !deletingChats || cleaner.forget(account)
-            toasts.show(if (!deleted) "Signed out, but some chats couldn't be deleted" else if (switched) "Signed out. Switched to your other account" else "Signed out",
-                if (deleted) ToastType.Info else ToastType.Error)
+            toasts.show(
+                if (keysLeft) "Signed out, but this phone wouldn't delete the key yet. MiniPod finishes deleting it the next time it opens."
+                else if (!deleted) "Signed out, but some chats couldn't be deleted" else if (switched) "Signed out. Switched to your other account" else "Signed out",
+                if (deleted && !keysLeft) ToastType.Info else ToastType.Error)
             onDone()
         }
     }
@@ -301,7 +304,7 @@ private fun HomePage(settingsVM: SettingsViewModel, onOpen: (SettingsPage) -> Un
                     val complete = cleaner.deleteAllLocalData()
                     relayPool.ensureConnected()
                     if (complete) toasts.show("Account deleted from this device", ToastType.Info)
-                    else toasts.show("Account deleted, but some group chats couldn't be removed. Try Delete account again, or clear MiniPod's storage in Android settings.", ToastType.Error)
+                    else toasts.show("Account deleted, but some of it couldn't be removed from this phone. Try Delete account again, or clear MiniPod's storage in Android settings.", ToastType.Error)
                     onDone()
                 }
             })

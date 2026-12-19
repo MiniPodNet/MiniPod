@@ -57,6 +57,11 @@ async function store<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => ID
 }
 
 const write = (drafts: Draft[]) => { save(KEY, drafts); useDrafts.setState({ drafts }) }
+/** The list as it's saved now: another MiniPod window may have added or removed a draft since this
+ *  one last looked, and writing an older copy would drop that window's draft from the list. */
+const latest = () => load<Draft[]>(KEY, useDrafts.getState().drafts)
+// When another window changes the list, this one shows the change too.
+if (typeof window !== 'undefined') window.addEventListener('storage', e => { if (e.key === KEY) useDrafts.setState({ drafts: latest() }) })
 const mine = (id: string) => { const me = useAuth.getState().pubkey; return !!me && useDrafts.getState().drafts.some(d => d.id === id && d.owner === me) }
 
 export async function saveDraft(recording: Recording, info: { title: string; tags: string[]; language?: string }) {
@@ -64,7 +69,7 @@ export async function saveDraft(recording: Recording, info: { title: string; tag
   if (!owner) throw new Error('Sign in to save drafts')
   const id = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`
   await store('readwrite', s => s.put(recording.blob, id))
-  const drafts = [{ id, duration: recording.duration, description: '', createdAt: Date.now(), ...info, owner }, ...useDrafts.getState().drafts]
+  const drafts = [{ id, duration: recording.duration, description: '', createdAt: Date.now(), ...info, owner }, ...latest()]
   save(KEY, drafts)
   // Saved only if the list of drafts was really written too: otherwise the recording would be left
   // in the browser with nothing pointing to it.
@@ -81,15 +86,21 @@ export async function deleteDraft(id: string) {
   if (!mine(id)) return
   await removeDraft(id)
 }
-async function removeDraft(id: string) {
-  await store('readwrite', s => s.delete(id)).catch(() => undefined)
-  write(useDrafts.getState().drafts.filter(d => d.id !== id))
+/** True once both the recording and its place in the list are gone. */
+async function removeDraft(id: string): Promise<boolean> {
+  const audioGone = await store('readwrite', s => s.delete(id)).then(() => true, () => false)
+  write(latest().filter(d => d.id !== id))
+  return audioGone && !load<Draft[]>(KEY, []).some(d => d.id === id)
 }
-/** One account's drafts, when it signs out and deletes its things. */
-export async function forgetDrafts(owner: string) { for (const d of useDrafts.getState().drafts) if (d.owner === owner) await removeDraft(d.id) }
+/** One account's drafts, when it signs out and deletes its things. True once all of them are gone. */
+export async function forgetDrafts(owner: string): Promise<boolean> {
+  let all = true
+  for (const d of latest()) if (d.owner === owner) all = (await removeDraft(d.id)) && all
+  return all
+}
 /** Every draft on this browser, whoever's. True once the drafts database is really gone; if it
  *  isn't, a later start deletes it. */
 export async function clearDrafts(): Promise<boolean> {
-  for (const d of useDrafts.getState().drafts) await removeDraft(d.id)
+  for (const d of latest()) await removeDraft(d.id)
   return finishWipe(['AudioDraftsDB'])
 }

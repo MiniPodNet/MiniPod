@@ -7,7 +7,8 @@ package net.minipod.android.core.audio
  * isn't touched (nothing is re-encoded). Same rules as iOS AudioTags.swift and web audioTags.ts.
  *
  * - MP4 / M4A / 3GP: tag boxes ("udta", "meta", "uuid", and any unknown top-level box) become empty
- *   "free" boxes, and the creation and change dates are zeroed.
+ *   "free" boxes, padding ("free", "skip", "wide", FLAC padding) is zeroed in case it hides text,
+ *   and the creation and change dates are zeroed.
  * - WAV: only "fmt ", "fact" and "data" stay; every other chunk becomes an empty "JUNK" chunk.
  * - AIFF: only "COMM", "SSND" and "FVER" stay; every other chunk becomes an empty "FLLR" chunk.
  * - CAF: only the chunks that describe and hold the sound stay; others become empty "free" chunks.
@@ -90,7 +91,7 @@ object AudioTags {
 
     private val MP4_KEEP_TOP = setOf("ftyp", "moov", "mdat", "free", "skip", "wide", "moof", "mfra", "sidx", "styp", "pdin")
     private val MP4_CONTAINERS = setOf("moov", "trak", "mdia", "minf", "stbl", "edts", "dinf", "mvex", "moof", "traf", "mfra")
-    private val MP4_TAGS = setOf("udta", "meta", "uuid", "Xtra", "ilst")
+    private val MP4_TAGS = setOf("udta", "meta", "uuid", "Xtra", "ilst", "free", "skip", "wide")
     private val MP4_DATED = setOf("mvhd", "tkhd", "mdhd")
 
     private fun stripMp4(b: ByteArray, from: Int, to: Int, depth: Int) {
@@ -139,7 +140,7 @@ object AudioTags {
         }
     }
 
-    private val CAF_KEEP = setOf("desc", "data", "pakt", "kuki", "chan", "free")
+    private val CAF_KEEP = setOf("desc", "data", "pakt", "kuki", "chan")
 
     private fun stripCaf(b: ByteArray) {
         var at = 8
@@ -166,7 +167,7 @@ object AudioTags {
             val type = u(b, at) and 0x7f
             val end = at + 4 + ((u(b, at + 1) shl 16) or (u(b, at + 2) shl 8) or u(b, at + 3))
             if (end > b.size) throw AudioTagsException()
-            if (type != 0 && type != 1 && type != 3) { b[at] = (last or 1).toByte(); zero(b, at + 4, end) }
+            if (type != 0 && type != 3) { b[at] = (last or 1).toByte(); zero(b, at + 4, end) }
             at = end
             if (last != 0) break
         }

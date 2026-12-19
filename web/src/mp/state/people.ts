@@ -146,6 +146,7 @@ export async function resolveNip05(text: string): Promise<string | null> {
  *  Null when the profile couldn't be confirmed, so nothing was changed. */
 export async function updateProfile(changes: Record<string, string | undefined>): Promise<boolean> {
   const pubkey = me()
+  if (!pubkey) return false
   const { events, complete } = await pool.queryStatus([{ kinds: [Kind.metadata], authors: [pubkey], limit: 1 }], { timeout: 6000, quorum: 0.6 })
   const latest = events.sort((a, b) => b.created_at - a.created_at)[0]
   if (!latest && !complete) return false
@@ -157,17 +158,21 @@ export async function updateProfile(changes: Record<string, string | undefined>)
   for (const [k, v] of Object.entries(changes)) if (v) data[k] = v; else delete data[k]
   // Older apps only read `name`, so an account without one gets it too.
   if (changes.display_name && !data.name) data.name = changes.display_name
-  const event = await publish({ kind: Kind.metadata, tags: latest?.tags ?? [], content: JSON.stringify(data) })
+  // Signed only by the account whose profile this is, even if another one is in use by now.
+  const event = await publish({ kind: Kind.metadata, tags: latest?.tags ?? [], content: JSON.stringify(data), as: pubkey }).catch(() => null)
   if (event) { const p = parseProfile(event); if (p) put(p) }
   return !!event
 }
 
 /** The first profile of an account just made here. Relays may still be connecting, so it retries. */
-export async function publishNewProfile(name: string) {
+export async function publishNewProfile(name: string, author = me()) {
+  if (!author || me() !== author) return
   const content = JSON.stringify({ name, display_name: name })
-  put({ pubkey: me(), name, at: Math.floor(Date.now() / 1000) })
+  put({ pubkey: author, name, at: Math.floor(Date.now() / 1000) })
+  // A switch to another account stops the retries: this name is only ever signed by its own account.
   for (let i = 0; i < 4; i++) {
-    if (await publish({ kind: Kind.metadata, tags: [], content }).catch(() => null)) return
+    if (me() !== author) return
+    if (await publish({ kind: Kind.metadata, tags: [], content, as: author }).catch(() => null)) return
     await new Promise(r => setTimeout(r, (i + 1) * 3000))
   }
 }

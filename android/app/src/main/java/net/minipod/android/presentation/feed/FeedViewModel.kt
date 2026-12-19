@@ -994,8 +994,9 @@ class FeedViewModel(
         if (nwcManager.client.value == null) {
             if (openWallet == null) { onResult("Connect a wallet in Settings to zap", false); return }
             onResult("Preparing your zap…", true)
+            val payer = keyManager.publicKeyHex.value
             viewModelScope.launch {
-                runCatching { fetchZapInvoice(post.lightningAddress.orEmpty(), amountSats, post) }
+                runCatching { fetchZapInvoice(post.lightningAddress.orEmpty(), amountSats, post, payer).also { stillPayer(payer) } }
                     .onSuccess { if (!openWallet(it)) onResult("Connect a wallet in Settings to zap", false) }
                     .onFailure { onResult(it.message ?: "Zap failed", false) }
             }
@@ -1090,9 +1091,18 @@ class FeedViewModel(
     // region Zap invoice
 
     private suspend fun sendZap(post: AudioPost, amountSats: Long) {
+        // Signed and paid by the account that tapped zap: a switch while the invoice loads stops it.
+        val payer = keyManager.publicKeyHex.value
         nwcManager.client.value ?: throw IllegalStateException("Connect a wallet in Settings to zap")
-        nwcManager.payInvoice(fetchZapInvoice(post.lightningAddress.orEmpty(), amountSats, post)).getOrThrow()
+        val invoice = fetchZapInvoice(post.lightningAddress.orEmpty(), amountSats, post, payer)
+        stillPayer(payer)
+        nwcManager.payInvoice(invoice).getOrThrow()
         nwcManager.refreshBalance()
+    }
+
+    private fun stillPayer(payer: String) {
+        if (payer.isEmpty() || keyManager.publicKeyHex.value != payer)
+            throw IllegalStateException("You switched accounts while this was getting ready, so nothing was paid.")
     }
 
     /**
@@ -1100,15 +1110,17 @@ class FeedViewModel(
      * inside private chats). Returns the paid invoice.
      */
     suspend fun payLightningAddress(address: String, amountSats: Long): String {
+        val payer = keyManager.publicKeyHex.value
         nwcManager.client.value ?: throw IllegalStateException("Connect a wallet in Settings to zap")
-        val invoice = fetchZapInvoice(address, amountSats, null)
+        val invoice = fetchZapInvoice(address, amountSats, null, payer)
+        stillPayer(payer)
         nwcManager.payInvoice(invoice).getOrThrow()
         nwcManager.refreshBalance()
         return invoice
     }
 
     /** `post` is the clip being zapped (adds a public zap request); null pays without one. */
-    private suspend fun fetchZapInvoice(address: String, amountSats: Long, post: AudioPost?): String = withContext(Dispatchers.IO) {
+    private suspend fun fetchZapInvoice(address: String, amountSats: Long, post: AudioPost?, payer: String): String = withContext(Dispatchers.IO) {
         val lnAddress = address.trim()
         val parts = lnAddress.split("@", limit = 2)
         if (parts.size != 2 || parts[0].isBlank() || parts[1].isBlank()) {
@@ -1148,7 +1160,7 @@ class FeedViewModel(
         val invoiceBuilder = callback.newBuilder()
             .addQueryParameter("amount", amountMsats.toString())
         if (post != null && info.booleanOrFalse("allowsNostr")) {
-            makeZapRequest(post, amountMsats, lnurl.toString())?.let {
+            makeZapRequest(post, amountMsats, lnurl.toString(), payer)?.let {
                 invoiceBuilder.addQueryParameter("nostr", gson.toJson(it))
             }
         }
@@ -1164,8 +1176,9 @@ class FeedViewModel(
         bolt11
     }
 
-    private suspend fun makeZapRequest(post: AudioPost, amountMsats: Long, lnurl: String): net.minipod.android.core.nostr.NostrEvent? {
-        val signer = keyManager.makeSigner().getOrNull() ?: return null
+    private suspend fun makeZapRequest(post: AudioPost, amountMsats: Long, lnurl: String, payer: String): net.minipod.android.core.nostr.NostrEvent? {
+        stillPayer(payer)
+        val signer = keyManager.makeSigner().getOrNull()?.takeIf { it.publicKeyHex == payer } ?: return null
         val unsigned = UnsignedEvent(
             pubkey = signer.publicKeyHex,
             created_at = System.currentTimeMillis() / 1000L,

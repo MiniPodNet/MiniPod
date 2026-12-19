@@ -7,7 +7,7 @@ import { publicHttps } from '../core/nostr'
 import { getWallet, payWithWallet, WalletPending, zapInvoice } from '../core/zap'
 import type { Clip } from '../core/posts'
 import { openSheet, toast, useApp, type ReportTarget, type Sheet as SheetData } from '../state/app'
-import { me, sign, useAuth } from '../state/auth'
+import { me, signAs, stillMe, useAuth } from '../state/auth'
 import { patch } from '../state/feed'
 import { blocked, reported } from '../state/lists'
 import { fetchProfile, npubOf, updateProfile, usePerson } from '../state/people'
@@ -85,13 +85,15 @@ function ZapSheet({ clip }: { clip: Clip }) {
     try {
       const lightning = (await fetchProfile(clip.pubkey))?.lightning
       if (!lightning) throw new Error("This creator hasn't set up a lightning address")
-      const invoice = await zapInvoice({ pubkey: clip.pubkey, eventId: clip.id, lightning }, sats, sign)
+      // The zap is from whoever tapped it: signed as them, and paid only while they're still the account in use.
+      const invoice = await zapInvoice({ pubkey: clip.pubkey, eventId: clip.id, lightning }, sats, signAs(payer))
+      stillMe(payer)
       if (wallet || webln) {
         close()
         patch(clip.id, c => ({ zapped: true, zaps: c.zaps + sats }))
         counted = true
         if (wallet) await payWithWallet(payer, wallet, invoice)
-        else { await webln!.enable(); await webln!.sendPayment(invoice) }
+        else { await webln!.enable(); stillMe(payer); await webln!.sendPayment(invoice) }
         toast(`⚡ Zapped ${name} ${sats.toLocaleString()} sats!`, 'success')
       } else {
         close()
@@ -182,7 +184,9 @@ function EditProfile() {
     setFailed(false)
     setUploading(true)
     try {
-      setAvatar(await upload(await shrink(f), me(), sign, () => {}))
+      const author = me()
+      const url = await upload(await shrink(f), author, signAs(author), () => {})
+      if (me() === author) setAvatar(url)
     } catch {
       setFailed(true)
       toast("Photo didn't upload. Tap it to try again", 'error')

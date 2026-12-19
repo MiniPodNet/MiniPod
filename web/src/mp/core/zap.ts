@@ -87,6 +87,7 @@ export async function payWithWallet(payer: string, uri: string, invoice: string)
     // Wallets say which encryption they read (kind 13194); older ones only NIP-04.
     const info = (await pool.query([{ kinds: [13194], authors: [w.wallet], limit: 1 }], { timeout: 3000, quorum: 0.5 }))[0]
     const modern = (info?.tags.find(t => t[0] === 'encryption')?.[1] ?? '').split(' ').includes('nip44_v2')
+    if (me() !== payer || getWallet(payer) !== uri) throw new Error('Your account or wallet changed while this was getting ready, so nothing was paid')
     const content = modern ? nip44.encrypt(text, nip44.getConversationKey(key, w.wallet)) : await nip04.encrypt(key, w.wallet, text)
     const request = finalizeEvent({
       kind: 23194, created_at: now(), content,

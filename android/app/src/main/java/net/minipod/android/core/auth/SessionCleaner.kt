@@ -91,6 +91,8 @@ class SessionCleaner(
                 .onFailure { Timber.w(it, "Could not clear the audio cache") }
         }
         // Last: closing the group chats can take a while, and nothing else should wait for it.
-        return privateChats.forgetAll()
+        val chatsGone = privateChats.forgetAll()
+        // A key the phone wouldn't delete counts as not done (it's deleted at the next start).
+        return chatsGone && !keyManager.keysLeftBehind
     }
 }

@@ -68,9 +68,9 @@ function Main({ go }: { go: (p: Page) => void }) {
   const leave = async (forget: boolean) => {
     if (usePush.getState().on) await turnOffPush()
     const result = await signOut()
-    if (forget) await forgetAccount(pubkey)
-    else forgetMessages(pubkey)
-    if (result === 'failed') toast("Signed out of this window, but this browser wouldn't save the change, so the account would open again next time. Close other MiniPod tabs or free some space, then sign out again.", 'error')
+    const gone = forget ? await forgetAccount(pubkey) : (forgetMessages(pubkey), true)
+    if (result !== 'failed' && !gone) toast("Signed out, but some of this account's chats or drafts couldn't be deleted. Close other MiniPod tabs, then use Delete everything in Settings to remove them.", 'error')
+    else if (result === 'failed') toast("Signed out of this window, but this browser wouldn't save the change, so the account would open again next time. Close other MiniPod tabs or free some space, then sign out again.", 'error')
     else toast(result === 'another' ? 'Signed out. Switched to your other account' : 'Signed out')
     useApp.getState().closeAll(); useApp.getState().setTab('listen')
   }

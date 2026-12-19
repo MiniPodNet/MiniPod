@@ -8,7 +8,7 @@ import UIKit
 // Off until the person turns them on. When on, the phone's push token is left on MiniPod's bridge
 // with the person's npub (proved with a NIP-98 event). A watcher then sends an empty alert, "New
 // private note", when a gift-wrapped note for that npub reaches a relay. The server never sees who
-// sent it or what it says. Turning notifications off or signing out removes the token right away.
+// sent it or what it says. Turning notifications off or signing out removes the token (offline: once the server is reached).
 
 @MainActor
 final class PushNotifications: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
@@ -31,10 +31,21 @@ final class PushNotifications: NSObject, ObservableObject, UNUserNotificationCen
     /// before there is a screen to open them.
     var openPrivateWaiting = false
 
-    private var token: String?
+    /// This phone's token: the one Apple gave this launch, else the one last sent to the server
+    /// (so a removal works before Apple answers, or offline).
+    private var token: String? {
+        get { UserDefaults.standard.string(forKey: Self.lastTokenKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.lastTokenKey) }
+    }
     private var signer: EventSigner?
-    /// The npub the token is currently left under, so a sign-out can remove it.
-    private var registeredFor: String?
+    /// The account this phone may be signed up for, kept across restarts. Set before the sign-up is
+    /// sent (it may land even if the answer is lost), so a later switch always removes it.
+    private var registeredFor: String? {
+        get { UserDefaults.standard.string(forKey: Self.registeredForKey) }
+        set { UserDefaults.standard.set(newValue, forKey: Self.registeredForKey) }
+    }
+    private static let lastTokenKey = "minipod.push.lastToken"
+    private static let registeredForKey = "minipod.push.registeredFor"
 
     private override init() {
         super.init()
@@ -57,6 +68,17 @@ final class PushNotifications: NSObject, ObservableObject, UNUserNotificationCen
             registeredFor = nil
             // Only the old account's sign-up: if this one signs up meanwhile, the server keeps it.
             remove(token, signer: old, account: old.publicKey)
+            // Nobody signed in now: Apple retires this phone's token too, so no alert can reach it
+            // even if the server never got the removal. A new one comes with the next sign-up.
+            if newSigner == nil {
+                #if canImport(UIKit)
+                UIApplication.shared.unregisterForRemoteNotifications()
+                #endif
+            }
+        } else if old == nil, let newSigner, let stale = registeredFor, stale != newSigner.publicKey, let token {
+            // Just started: signed up last time for an account that isn't the one in use now.
+            registeredFor = nil
+            remove(token, signer: newSigner, account: stale)
         }
         if let newSigner { retryRemovals(signer: newSigner) }
         guard enabled, newSigner != nil else { return }
@@ -99,29 +121,39 @@ final class PushNotifications: NSObject, ObservableObject, UNUserNotificationCen
     /// Removal that survives a lost connection: kept until the server confirms it. With `account`,
     /// only that account's sign-up is removed (after a switch); without, whatever this phone has.
     private func remove(_ token: String, signer: EventSigner, account: String? = nil) {
-        if account == nil { Self.addPendingOff(token) }
+        Self.addPendingOff(token, account: account)
         var body = ["token": token]
         if let account { body["pubkey"] = account }
         inOrder {
-            if await Self.post("/push/unregister", body, signer: signer), account == nil { Self.dropPendingOff(token) }
+            if await Self.post("/push/unregister", body, signer: signer) { Self.dropPendingOff(token, account: account) }
         }
     }
 
     private func retryRemovals(signer: EventSigner) {
         let waiting = UserDefaults.standard.stringArray(forKey: Self.pendingOffKey) ?? []
-        // Not this phone's token while it's on: that one is registered again just after.
-        for t in waiting where !(enabled && t == token) { remove(t, signer: signer) }
-        if enabled, let token { Self.dropPendingOff(token) }
+        for entry in waiting {
+            let parts = entry.split(separator: "\t", maxSplits: 1).map(String.init)
+            let t = parts[0], account = parts.count > 1 ? parts[1] : nil
+            // This phone's own sign-up for the account in use stays (it's registered again just after).
+            if enabled, t == token, account == nil || account == signer.publicKey { Self.dropPendingOff(t, account: account) }
+            else { remove(t, signer: signer, account: account) }
+        }
     }
 
-    private static func addPendingOff(_ token: String) {
+    // Removals that didn't reach the server yet. Each is a token, and after an account switch also the
+    // account ("token<TAB>account"): then only that account's sign-up goes, never the one in use now.
+    private static func entry(_ token: String, _ account: String?) -> String { account.map { token + "\t" + $0 } ?? token }
+
+    private static func addPendingOff(_ token: String, account: String? = nil) {
+        let e = entry(token, account)
         var list = UserDefaults.standard.stringArray(forKey: pendingOffKey) ?? []
-        if !list.contains(token) { list.append(token) }
+        if !list.contains(e) { list.append(e) }
         UserDefaults.standard.set(Array(list.suffix(10)), forKey: pendingOffKey)
     }
 
-    private static func dropPendingOff(_ token: String) {
-        let list = (UserDefaults.standard.stringArray(forKey: pendingOffKey) ?? []).filter { $0 != token }
+    private static func dropPendingOff(_ token: String, account: String? = nil) {
+        let e = entry(token, account)
+        let list = (UserDefaults.standard.stringArray(forKey: pendingOffKey) ?? []).filter { $0 != e }
         UserDefaults.standard.set(list, forKey: pendingOffKey)
     }
 
@@ -150,6 +182,8 @@ final class PushNotifications: NSObject, ObservableObject, UNUserNotificationCen
     /// From the AppDelegate.
     func didRegister(deviceToken: Data) {
         let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
+        // Apple gave this phone a new token: the old one's sign-up goes.
+        if let old = token, old != hex { Self.addPendingOff(old) }
         token = hex
         guard enabled, let signer else { return }
         let me = signer.publicKey
@@ -162,9 +196,8 @@ final class PushNotifications: NSObject, ObservableObject, UNUserNotificationCen
             let env = "production"
             #endif
             Self.dropPendingOff(hex)   // on again: this token isn't waiting to be removed any more
-            if await Self.post("/push/register", ["platform": "ios", "token": hex, "env": env], signer: signer) {
-                registeredFor = me
-            }
+            registeredFor = me
+            await Self.post("/push/register", ["platform": "ios", "token": hex, "env": env], signer: signer)
         }
     }
 

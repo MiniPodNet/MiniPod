@@ -83,9 +83,9 @@ async function change(edit: (list: string[]) => string[]) {
     const at = Math.max(now(), savedAt + 1)
     const sent = await (async () => {
       try {
-        const content = await encrypt44(pk, JSON.stringify(next.map(p => ['p', p])))
-        if (me() !== pk) return null // another account took over; it must not sign this list
-        return await publish({ kind: Kind.followSet, tags: [['d', LIST_ID]], content, created_at: at })
+        // Only this account may encrypt and sign its list: both refuse if another one is in use.
+        const content = await encrypt44(pk, JSON.stringify(next.map(p => ['p', p])), pk)
+        return await publish({ kind: Kind.followSet, tags: [['d', LIST_ID]], content, created_at: at, as: pk })
       } catch { return null }
     })()
     if (!sent) throw new Error(NOT_SAVED)

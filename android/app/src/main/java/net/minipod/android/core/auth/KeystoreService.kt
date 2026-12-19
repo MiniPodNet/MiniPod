@@ -23,9 +23,11 @@ class KeystoreService(context: Context) {
         )
     }
 
-    fun save(key: String, value: String) { prefs.edit().putString(key, value).apply() }
+    /** False when the phone wouldn't write it. */
+    fun save(key: String, value: String): Boolean = prefs.edit().putString(key, value).commit()
     fun load(key: String): String? = prefs.getString(key, null)
-    fun delete(key: String) { prefs.edit().remove(key).apply() }
+    /** False when the phone wouldn't write it. */
+    fun delete(key: String): Boolean = prefs.edit().remove(key).commit()
 
     /**
      * Writes and removes several entries in one step, so a crash can't leave the login half

@@ -3,7 +3,7 @@ FROM node:22 AS builder
 WORKDIR /app
 COPY package*.json ./
 COPY . .
-RUN npm install
+RUN npm ci
 RUN npm run build
 # The server and the library that checks signatures, as one file: the image needs no node_modules.
 RUN npx esbuild server/server.mjs --bundle --platform=node --format=esm --target=node22 --outfile=server-dist/server.mjs

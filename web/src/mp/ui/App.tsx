@@ -78,7 +78,7 @@ export function MiniPodApp() {
     if (person === pubkey) return
     useApp.getState().setTab('chats')
     openChat('person', person)
-  }, [pubkey]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pubkey])
 
   const go = (t: Tab) => {
     if (t === 'profile' && !signedIn()) return openSheet({ type: 'signIn' })

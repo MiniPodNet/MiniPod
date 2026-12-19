@@ -187,7 +187,7 @@ struct MPSettingsView: View {
                     let complete = await LocalDataEraser.eraseAll(settings: settings, blockList: blockList, draftStore: draftStore,
                                                                   keyManager: keyManager, relayPool: relayPool)
                     toastStore.show(complete ? "Account deleted from this device"
-                                    : "Account deleted, but some group chats couldn't be removed yet. MiniPod finishes the next time it opens.",
+                                    : "Account deleted, but some of it couldn't be removed from this phone yet. MiniPod finishes the next time it opens.",
                                     type: complete ? .info : .error)
                     dismiss()
                 }
@@ -203,11 +203,13 @@ struct MPSettingsView: View {
         settings.clearPrivateAccountData()
         FeedCache.shared.clearAll()
         let switched = keyManager.logout()
+        let keysLeft = keyManager.keysLeftBehind
         if deletingChats { draftStore.forget(account: account) }
         Task {
             let deleted = deletingChats ? await LocalDataEraser.forget(account) : true
-            toastStore.show(!deleted ? "Signed out, but some chats couldn't be deleted"
-                            : switched ? "Signed out. Switched to your other account" : "Signed out", type: deleted ? .info : .error)
+            toastStore.show(keysLeft ? "Signed out, but this phone wouldn't delete the key yet. MiniPod finishes deleting it the next time it opens."
+                            : !deleted ? "Signed out, but some chats couldn't be deleted"
+                            : switched ? "Signed out. Switched to your other account" : "Signed out", type: deleted && !keysLeft ? .info : .error)
             dismiss()
         }
     }
@@ -937,7 +939,8 @@ enum LocalDataEraser {
         // Last: closing the group chats can take a while, and nothing else should wait for it.
         let chatsGone = await MarmotService.shared.forgetAll()
         clearUserDefaults(prefixes: ["minipod.private."])   // in case a chat was saved meanwhile
-        return chatsGone
+        // A key the Keychain wouldn't delete counts as not done (it's deleted at the next launch).
+        return chatsGone && !keyManager.keysLeftBehind
     }
 
     /// Deletes what this phone keeps for one account that has signed out: chats, the notes decrypted to

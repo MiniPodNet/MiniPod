@@ -9,7 +9,7 @@ import { GROUP_PREFIX, marmot, wipeMarmot } from '../core/marmot'
 import { getWallet, payWithWallet, plainInvoice } from '../core/zap'
 import { load, save } from '../core/storage'
 import { now, npubOf, shortNpub } from '../core/nostr'
-import { me, useAuth } from './auth'
+import { AccountChanged, me, useAuth } from './auth'
 import { forgetDrafts } from './drafts'
 import { useFriends } from './friends'
 import { blocked } from './lists'
@@ -63,11 +63,17 @@ export const useChats = create<Chats>(() => ({
 const keyFor = (pk: string) => `mp2.chats.${pk}`
 
 /** Deletes everything this browser keeps for an account that has signed out: chats, lists and what Ask remembers. */
-export async function forgetAccount(pk: string) {
-  if (!pk || me() === pk) return
-  await wipeMarmot(pk)
-  await forgetDrafts(pk)
-  try { for (const k of Object.keys(localStorage)) if (k.endsWith('.' + pk)) localStorage.removeItem(k) } catch { /* private */ }
+/** True once all of it is really gone; otherwise what's left is deleted when MiniPod next starts. */
+export async function forgetAccount(pk: string): Promise<boolean> {
+  if (!pk || me() === pk) return false
+  const chatsGone = await wipeMarmot(pk)
+  const draftsGone = await forgetDrafts(pk)
+  let keysGone = true
+  try {
+    for (const k of Object.keys(localStorage)) if (k.endsWith('.' + pk)) localStorage.removeItem(k)
+    keysGone = !Object.keys(localStorage).some(k => k.endsWith('.' + pk))
+  } catch { keysGone = false }
+  return chatsGone && draftsGone && keysGone
 }
 /** On a plain sign-out: the account's direct-chat copy goes (its texts and the keys to its voice
  *  notes); they load again from relays on the next sign-in. What it has heard and accepted, and its
@@ -488,6 +494,10 @@ export async function sendToOpen(audio: Blob, duration: number) {
   const answers = s.replyTo
   if (answers) opts = { ...opts, replyTo: answers.id, aboutClip: answers.clipId }
   if (recipients.length + 1 > MAX_PARTICIPANTS) throw new Error(GROUP_FULL)
+  // Everything below waits (relays, uploads, Marmot), and someone may switch accounts meanwhile:
+  // a result is only kept while the account that sent it is still the one in use.
+  const owner = s.owner
+  const here = () => !!owner && useChats.getState().owner === owner && me() === owner
   useChats.setState({ sending: true })
   try {
     const open = s.open
@@ -498,12 +508,15 @@ export async function sendToOpen(audio: Blob, duration: number) {
     // A new group with nothing in it yet goes by Marmot when everyone in it can.
     else if (group && !group.messages.length && !group.id.startsWith('room:') && s.localGroups[group.id] && marmot.ready && await marmot.everyoneHasJoinKey(recipients)) {
       marmotGroup = await marmot.createGroup(group.name, recipients)
+      if (!here()) throw new AccountChanged()
       const now1 = useChats.getState()
       const { [group.id]: _, ...rest } = now1.localGroups
       useChats.setState({ localGroups: rest, marmotInfo: { ...now1.marmotInfo, [GROUP_PREFIX + marmotGroup]: { name: group.name, members: [...recipients, s.owner] } }, open: now1.open?.id === group.id ? { kind: 'group', id: GROUP_PREFIX + marmotGroup } : now1.open })
     }
+    if (!here()) throw new AccountChanged()
     if (marmotGroup) {
       const id = await marmot.sendVoiceNote(marmotGroup, audio, duration)
+      if (!here()) return // sent; it shows when that account is back
       const now2 = useChats.getState()
       useChats.setState({ heard: new Set([...now2.heard, id]), ...(now2.replyTo === answers ? { replyTo: null } : {}) })
       persist()
@@ -511,6 +524,7 @@ export async function sendToOpen(audio: Blob, duration: number) {
       return
     }
     const m = await sendVoiceNote(audio, duration, recipients, opts)
+    if (!here()) return // sent; its copy comes back from that account's inbox
     const now2 = useChats.getState()
     useChats.setState({ messages: [m, ...now2.messages.filter(x => x.id !== m.id)], heard: new Set([...now2.heard, m.id]), ...(now2.replyTo === answers ? { replyTo: null } : {}) })
     persist()
@@ -546,8 +560,9 @@ export const hasZapped = (s: Chats, m: Message) => Object.values(s.zaps).some(z 
 /** Hearts a note, or takes the heart back. Shown at once; undone if nobody could be reached. */
 export async function toggleHeart(m: Message): Promise<boolean> {
   const s = useChats.getState()
+  const owner = s.owner
   const was = hasHeart(s, m)
-  const set = (on: boolean) => useChats.setState(st => {
+  const set = (on: boolean) => useChats.getState().owner === owner && useChats.setState(st => {
     const list = new Set(st.hearts[reactionKey(m)] ?? [])
     if (on) list.add(st.owner); else list.delete(st.owner)
     return { hearts: { ...st.hearts, [reactionKey(m)]: [...list] } }
@@ -560,7 +575,7 @@ export async function toggleHeart(m: Message): Promise<boolean> {
     if (ok) void syncMarmot()
   } else ok = await sendReaction(m, was ? '-' : '❤️').catch(() => false)
   if (!ok) set(was)
-  persist()
+  if (useChats.getState().owner === owner) persist()
   return ok
 }
 
@@ -574,8 +589,10 @@ export async function zapNote(m: Message, sats: number): Promise<boolean> {
   if (!lightning) throw new Error("They haven't set up a lightning address")
   const invoice = await plainInvoice(lightning, sats)
   await payWithWallet(payer, wallet, invoice)
-  const zap = await sendZapNote(m, sats, invoice).catch(() => null)
-  const shown = zap ?? { id: 'local-' + invoice.slice(-16), sender: useChats.getState().owner, target: reactionKey(m), sats }
+  // Paid. The room is told, and the zap shown, only as the person who paid.
+  const zap = await sendZapNote(m, sats, invoice, payer).catch(() => null)
+  if (useChats.getState().owner !== payer) return !!zap
+  const shown = zap ?? { id: 'local-' + invoice.slice(-16), sender: payer, target: reactionKey(m), sats }
   useChats.setState(st => ({ zaps: { ...st.zaps, [shown.id]: shown } }))
   persist()
   return !!zap

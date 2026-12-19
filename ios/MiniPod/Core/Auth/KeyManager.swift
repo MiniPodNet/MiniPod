@@ -47,6 +47,15 @@ final class KeyManager: ObservableObject {
     @Published private(set) var accountPubkeys: [String] = []
     private(set) var privateKeyBytes: [UInt8] = []
     private var saved: [SavedAccount] = []
+    /// True when the last sign-out couldn't delete everything from the Keychain. That account then
+    /// never opens again by itself: the next launch deletes what's left before anything is restored.
+    private(set) var keysLeftBehind = false
+    /// Accounts signed out of this phone whose keys may still be in the Keychain (see `keysLeftBehind`).
+    private static let signedOutKey = "minipod.signedOutAccounts"
+    private var signedOut: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: Self.signedOutKey) ?? []) }
+        set { if newValue.isEmpty { UserDefaults.standard.removeObject(forKey: Self.signedOutKey) } else { UserDefaults.standard.set(Array(newValue), forKey: Self.signedOutKey) } }
+    }
 
     init() {
         loadSaved()
@@ -60,14 +69,32 @@ final class KeyManager: ObservableObject {
            let list = try? JSONDecoder().decode([SavedAccount].self, from: Data(json.utf8)) {
             saved = list
         }
+        // An account signed out while the Keychain wouldn't save the shorter list stays signed out.
+        let gone = signedOut
+        if !gone.isEmpty, saved.contains(where: { gone.contains($0.pubkey) }) {
+            saved.removeAll { gone.contains($0.pubkey) }
+            persistSaved()
+        }
         accountPubkeys = saved.map(\.pubkey)
     }
 
-    private func persistSaved() {
+    /// False when the Keychain wouldn't take the list.
+    @discardableResult
+    private func persistSaved() -> Bool {
         accountPubkeys = saved.map(\.pubkey)
-        guard let data = try? JSONEncoder().encode(saved), let json = String(data: data, encoding: .utf8) else { return }
-        if saved.isEmpty { try? KeychainService.delete(key: StorageKeys.accounts) }
-        else { try? KeychainService.save(key: StorageKeys.accounts, value: json) }
+        guard let data = try? JSONEncoder().encode(saved), let json = String(data: data, encoding: .utf8) else { return false }
+        if saved.isEmpty { return (try? KeychainService.delete(key: StorageKeys.accounts)) != nil }
+        return (try? KeychainService.save(key: StorageKeys.accounts, value: json)) != nil
+    }
+
+    /// Deletes the active login's keys from the Keychain. False if any of them is still there.
+    private func removeStoredKeys() -> Bool {
+        var gone = true
+        for key in [StorageKeys.currentNsec, StorageKeys.legacyNsec, StorageKeys.bunkerURI,
+                    StorageKeys.bunkerClientKey, StorageKeys.bunkerUserPubkey] {
+            do { try KeychainService.delete(key: key) } catch { gone = false }
+        }
+        return gone
     }
 
     /// Adds (or updates) the active account in the list, from what's stored for it.
@@ -133,8 +160,10 @@ final class KeyManager: ObservableObject {
     func removeAllAccounts() {
         let all = saved.map(\.pubkey)
         saved = []
-        persistSaved()
+        let listGone = persistSaved()
         logout()
+        // The list of accounts (with their keys) stayed: none of them may open again by itself.
+        if !listGone { keysLeftBehind = true; signedOut.formUnion(all) }
         for pk in all where pk != publicKeyHex {
             NotificationCenter.default.post(name: Self.accountChanged, object: self, userInfo: ["old": pk, "new": "", "removed": true])
         }
@@ -159,7 +188,7 @@ final class KeyManager: ObservableObject {
         UserDefaults.standard.set(method.rawValue, forKey: StorageKeys.loginMethod)
     }
 
-    private func activateNsec(_ nsec: String, method: LoginMethod) throws {
+    private func activateNsec(_ nsec: String, method: LoginMethod, restoring: Bool = false) throws {
         let trimmed = nsec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard trimmed.hasPrefix("nsec1") else {
             throw KeyError.invalidNsec
@@ -176,6 +205,14 @@ final class KeyManager: ObservableObject {
 
         let privateKey = try secp256k1.Signing.PrivateKey(dataRepresentation: privBytes)
         let pubkeyHex = NIP19.bytesToHex(privateKey.publicKey.xonly.bytes)
+        if signedOut.contains(pubkeyHex) {
+            // Left behind by a sign-out that couldn't finish: deleted now, never opened by itself.
+            if restoring {
+                if removeStoredKeys() { signedOut.remove(pubkeyHex) }
+                throw KeyError.invalidNsec
+            }
+            signedOut.remove(pubkeyHex)   // the person signed in with it again
+        }
 
         // Adding another account: the one in use steps aside first.
         let old = publicKeyHex
@@ -243,6 +280,7 @@ final class KeyManager: ObservableObject {
         let userPubkeyHex = client.publicKey
         guard !userPubkeyHex.isEmpty else { throw KeyError.invalidBunkerURI }
         let userNpub = try NIP19.encodePubkey(hexPubkey: userPubkeyHex)
+        signedOut.remove(userPubkeyHex)   // signed in with it again, on purpose
 
         let old = await MainActor.run { () -> String in
             let old = publicKeyHex
@@ -289,7 +327,7 @@ final class KeyManager: ObservableObject {
     func logout() -> Bool {
         let old = publicKeyHex
         saved.removeAll { $0.pubkey == old }
-        persistSaved()
+        let listSaved = persistSaved()
         bunkerClient?.endSession()
         bunkerClient = nil
         isLoggedIn = false
@@ -297,12 +335,11 @@ final class KeyManager: ObservableObject {
         publicKeyNpub = ""
         privateKeyBytes = []
         loginMethod = .nsec
-        try? KeychainService.delete(key: StorageKeys.currentNsec)
-        try? KeychainService.delete(key: StorageKeys.legacyNsec)
-        try? KeychainService.delete(key: StorageKeys.bunkerURI)
-        try? KeychainService.delete(key: StorageKeys.bunkerClientKey)
-        try? KeychainService.delete(key: StorageKeys.bunkerUserPubkey)
+        let keysGone = removeStoredKeys()
         UserDefaults.standard.removeObject(forKey: StorageKeys.loginMethod)
+        // Told to Settings, and remembered: that account must never open again by itself.
+        keysLeftBehind = !(keysGone && listSaved)
+        if keysLeftBehind, !old.isEmpty { signedOut.insert(old) }
         if let next = saved.first, switchTo(next.pubkey) {
             NotificationCenter.default.post(name: Self.accountChanged, object: self, userInfo: ["old": old, "new": publicKeyHex, "removed": true])
             return true
@@ -380,7 +417,7 @@ final class KeyManager: ObservableObject {
             return
         }
         // Never delete a stored key because restoring it failed: it may be the user's only copy.
-        guard (try? activateNsec(nsec, method: savedMethod)) != nil else { return }
+        guard (try? activateNsec(nsec, method: savedMethod, restoring: true)) != nil else { return }
         // Re-save so keys stored by older versions get the after-first-unlock protection too.
         try? KeychainService.save(key: StorageKeys.currentNsec, value: nsec)
         if (try? KeychainService.load(key: StorageKeys.legacyNsec)) != nil {
@@ -424,6 +461,11 @@ final class KeyManager: ObservableObject {
               let userNpub = try? NIP19.encodePubkey(hexPubkey: userPubkey) else {
             // Sessions from older versions didn't keep a client key, so they connect again.
             Task { @MainActor in try? await self.loginWithBunker(uri: uri) }
+            return
+        }
+        if signedOut.contains(userPubkey) {
+            // Signed out, but the Keychain kept the session: deleted now, never reopened.
+            if removeStoredKeys() { signedOut.remove(userPubkey) }
             return
         }
 

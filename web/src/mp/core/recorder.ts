@@ -31,12 +31,20 @@ export class Recorder {
       throw new MicError(name === 'NotAllowedError' ? 'MiniPod needs the microphone. Allow it in your browser, then try again.'
         : name === 'NotFoundError' ? 'No microphone found.' : "Couldn't start the microphone. Try again.")
     }
-    const type = mp4Type()
-    this.chunks = []
-    this.recorder = new MediaRecorder(this.stream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 96_000 })
-    this.recorder.ondataavailable = e => { if (e.data.size) this.chunks.push(e.data) }
-    this.recorder.start(1000)
-    this.started = performance.now()
+    // From here the microphone is on: if anything fails, it's turned off again before the error goes up.
+    try {
+      const type = mp4Type()
+      this.chunks = []
+      this.recorder = new MediaRecorder(this.stream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 96_000 })
+      this.recorder.ondataavailable = e => { if (e.data.size) this.chunks.push(e.data) }
+      // A recorder that fails later (the mic unplugged, another app took it) lets the mic go too.
+      this.recorder.onerror = () => this.cancel()
+      this.recorder.start(1000)
+      this.started = performance.now()
+    } catch {
+      this.release()
+      throw new MicError("Couldn't start recording. Try again.")
+    }
     try {
       this.context = new AudioContext()
       this.analyser = this.context.createAnalyser()
@@ -61,7 +69,12 @@ export class Recorder {
     const recorder = this.recorder
     const duration = this.elapsed
     if (!recorder) throw new MicError('Nothing was recorded.')
-    await new Promise<void>(done => { recorder.onstop = () => done(); recorder.stop() })
+    try {
+      await new Promise<void>((done, fail) => { recorder.onstop = () => done(); try { recorder.stop() } catch (e) { fail(e) } })
+    } catch {
+      this.release()
+      throw new MicError("Couldn't finish the recording. Try again.")
+    }
     const type = (recorder.mimeType || 'audio/webm').split(';')[0]
     let blob = new Blob(this.chunks, { type })
     this.release()
@@ -128,4 +141,3 @@ export async function fromFile(file: File): Promise<Recording> {
   }).catch(e => { URL.revokeObjectURL(url); throw e })
   return { blob, duration, url, name: file.name }
 }
-

@@ -109,19 +109,45 @@ class KeyManager(
 
     // ── Accounts on this phone ────────────────────────────────────────────
 
+    /**
+     * True when the last sign-out couldn't delete everything it should have. That account then
+     * never opens again by itself: the next start deletes what's left before anything is restored.
+     */
+    var keysLeftBehind = false
+        private set
+
+    /** Accounts signed out of this phone whose keys may still be stored (see [keysLeftBehind]). */
+    private val signedOutPrefs by lazy { appContext.getSharedPreferences("minipod_signed_out", Context.MODE_PRIVATE) }
+    private var signedOut: Set<String>
+        get() = signedOutPrefs.getStringSet("accounts", emptySet()).orEmpty().toSet()
+        set(value) { signedOutPrefs.edit().putStringSet("accounts", value).commit() }
+
     private fun loadSaved() {
         saved = keystoreService.load(KEY_ACCOUNTS)
             ?.let { runCatching { gson.fromJson(it, Array<SavedAccount>::class.java).toList() }.getOrNull() }
             ?.filter { it.pubkey.length == 64 }
             .orEmpty()
+        // An account signed out while the phone wouldn't save the shorter list stays signed out.
+        val gone = signedOut
+        if (gone.isNotEmpty() && saved.any { it.pubkey in gone }) {
+            saved = saved.filterNot { it.pubkey in gone }
+            persistSaved()
+        }
         _accountPubkeys.value = saved.map { it.pubkey }
     }
 
-    private fun persistSaved() {
+    /** False when the phone wouldn't write the list. */
+    private fun persistSaved(): Boolean {
         _accountPubkeys.value = saved.map { it.pubkey }
-        if (saved.isEmpty()) keystoreService.update(save = emptyMap(), remove = listOf(KEY_ACCOUNTS))
+        return if (saved.isEmpty()) keystoreService.update(save = emptyMap(), remove = listOf(KEY_ACCOUNTS))
         else keystoreService.save(KEY_ACCOUNTS, gson.toJson(saved))
     }
+
+    /** Deletes the stored login. False if the phone wouldn't write the change. */
+    private fun removeStoredKeys(): Boolean = keystoreService.update(
+        save = emptyMap(),
+        remove = listOf(KEY_NSEC, KEY_METHOD, KEY_BUNKER, KEY_BUNKER_CLIENT, KEY_AMBER_PUB, KEY_AMBER_PKG)
+    )
 
     /** Adds (or updates) the active account in the list. */
     private fun remember(entry: SavedAccount) {
@@ -190,8 +216,10 @@ class KeyManager(
     fun removeAllAccounts() {
         val all = saved.map { it.pubkey }
         saved = emptyList()
-        persistSaved()
+        val listGone = persistSaved()
         logout()
+        // The list of accounts (with their keys) stayed: none of them may open again by itself.
+        if (!listGone) { keysLeftBehind = true; signedOut = signedOut + all }
         all.forEach { keystoreService.update(save = emptyMap(), remove = listOf("$KEY_NWC_URI.$it")) }
         appContext.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE).edit().apply {
             all.forEach { remove("$KEY_LIGHTNING.$it") }
@@ -259,6 +287,7 @@ class KeyManager(
         if (userPubkeyHex.length != 64) throw KeyError.InvalidBunkerURI
         val npub = Nip19.encodeNpub(userPubkeyHex)
         val old = currentIfOther(userPubkeyHex)
+        if (userPubkeyHex in signedOut) signedOut = signedOut - userPubkeyHex   // signed in with it again, on purpose
         if (old.isNotEmpty()) bunkerClient?.takeIf { it !== client }?.disconnect()
 
         privateKeyBytes      = ByteArray(0)
@@ -297,6 +326,7 @@ class KeyManager(
         val pkg = signerPackage.ifBlank { DEFAULT_AMBER_PACKAGE }
         val npub = Nip19.encodeNpub(pubHex)
         val old = currentIfOther(pubHex)
+        if (pubHex in signedOut) signedOut = signedOut - pubHex   // signed in with it again, on purpose
         bunkerClient?.disconnect()
 
         privateKeyBytes      = ByteArray(0)
@@ -336,7 +366,7 @@ class KeyManager(
     fun logout(): Boolean {
         val old = _publicKeyHex.value
         saved = saved.filterNot { it.pubkey == old }
-        persistSaved()
+        val listSaved = persistSaved()
         bunkerClient?.disconnect()
         bunkerClient           = null
         amberSigner            = null
@@ -345,10 +375,10 @@ class KeyManager(
         _publicKeyNpub.value   = ""
         _loginMethod.value     = LoginMethod.NSEC
         _isLoggedIn.value      = false
-        keystoreService.update(
-            save = emptyMap(),
-            remove = listOf(KEY_NSEC, KEY_METHOD, KEY_BUNKER, KEY_BUNKER_CLIENT, KEY_AMBER_PUB, KEY_AMBER_PKG)
-        )
+        val keysGone = removeStoredKeys()
+        // Told to Settings, and remembered: that account must never open again by itself.
+        keysLeftBehind = !(keysGone && listSaved)
+        if (keysLeftBehind && old.isNotEmpty()) signedOut = signedOut + old
         announce(old, "")
         val next = saved.firstOrNull() ?: return false
         scope.launch { switchTo(next.pubkey) }
@@ -378,12 +408,17 @@ class KeyManager(
 
     // ── Private ───────────────────────────────────────────────────────────
 
-    private fun performLogin(nsec: String, method: LoginMethod) {
+    private fun performLogin(nsec: String, method: LoginMethod, restoring: Boolean = false) {
         if (!nsec.startsWith("nsec1")) throw KeyError.InvalidNsec
         val privBytes = runCatching { Nip19.decode(nsec) }.getOrNull()
             ?.let { (hrp, bytes) -> bytes.takeIf { hrp == "nsec" && it.size == 32 } } ?: throw KeyError.InvalidNsec
 
         val pubHex  = Nip19.bytesToHex(deriveXonlyPubkey(privBytes))
+        if (pubHex in signedOut) {
+            // Left behind by a sign-out that couldn't finish: deleted now, never opened by itself.
+            if (restoring) { if (removeStoredKeys()) signedOut = signedOut - pubHex; throw KeyError.InvalidNsec }
+            signedOut = signedOut - pubHex   // the person signed in with it again
+        }
         val npub    = Nip19.encodeNpub(pubHex)
         val old     = currentIfOther(pubHex)
         bunkerClient?.disconnect()
@@ -411,6 +446,7 @@ class KeyManager(
 
         if (method == LoginMethod.AMBER) {
             val pub = keystoreService.load(KEY_AMBER_PUB) ?: return
+            if (pub in signedOut) { if (removeStoredKeys()) signedOut = signedOut - pub; return }
             val pkg = keystoreService.load(KEY_AMBER_PKG) ?: DEFAULT_AMBER_PACKAGE
             // A failed restore must never delete the stored login; the user just stays signed out.
             runCatching { loginWithAmber(pub, pkg) }
@@ -420,6 +456,8 @@ class KeyManager(
 
         if (method == LoginMethod.BUNKER) {
             val uri = keystoreService.load(KEY_BUNKER) ?: return
+            // A remote-signer session left by a sign-out that couldn't finish isn't on the account list.
+            if (signedOut.isNotEmpty() && saved.none { it.bunkerUri == uri }) { removeStoredKeys(); return }
             // Do NOT logout() on failure here: a bunker reconnect at cold start commonly fails
             // transiently (relays not yet reachable, no connectivity, signer device asleep), and
             // wiping the stored URI would force the user to re-scan their bunker credentials.
@@ -429,7 +467,7 @@ class KeyManager(
         }
 
         val nsec = keystoreService.load(KEY_NSEC) ?: return
-        runCatching { performLogin(nsec, method) }
+        runCatching { performLogin(nsec, method, restoring = true) }
             .onFailure { Timber.w("Couldn't restore the saved key; it was kept") }
     }
 }

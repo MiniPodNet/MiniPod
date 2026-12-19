@@ -161,7 +161,7 @@ async function research(args, signal) {
     }),
   }, signal);
   const found = data.candidates?.[0] || {};
-  webToday().searches += found.groundingMetadata?.webSearchQueries?.length || 0;
+  webToday().searches += found.groundingMetadata?.webSearchQueries?.length || 0; saveUsage();
   const answer = (found.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('').trim();
   const pages = (found.urlContextMetadata?.urlMetadata || [])
     .map((p) => ({ page: p.retrievedUrl, read: p.urlRetrievalStatus === 'URL_RETRIEVAL_STATUS_SUCCESS' }));
@@ -413,12 +413,14 @@ async function givePass(req, res) {
   if (u.passes >= USER_PASSES) return answer(res, 429, { error: "You've started Ask many times today. Come back tomorrow." });
   if (usedToday() >= DAILY_MINUTES * 60_000 || issued.n >= DAILY_PASSES) return answer(res, 429, { error: 'Ask is resting for today. Try again tomorrow.' });
   if (passes.size >= MAX_SESSIONS) return answer(res, 429, { error: 'Ask is busy right now. Try again in a minute.' });
-  const ms = Math.min(MAX_SECONDS * 1000, USER_MINUTES * 60_000 - u.ms);
+  // No longer than the person's own minutes left, nor the server's shared minutes left today.
+  const ms = Math.min(MAX_SECONDS * 1000, USER_MINUTES * 60_000 - u.ms, DAILY_MINUTES * 60_000 - usedToday());
+  if (ms < 15_000) return answer(res, 429, { error: 'Ask is resting for today. Try again tomorrow.' });
   const id = randomBytes(24).toString('base64url');
   // Counted before asking Google, so two requests at once can't both use the same minutes.
   const started = Date.now();
   passes.set(id, { pubkey, started, ms, day: today });
-  u.ms += ms; u.passes++; usedMs += ms; issued.n++;
+  u.ms += ms; u.passes++; usedMs += ms; issued.n++; saveUsage();
   try {
     const functions = [CLIP_TOOLS, PHONE_TOOLS, ...(RESEARCH ? [WEB_TOOLS] : [])].flatMap((t) => t.functionDeclarations);
     const lock = { model: `models/${MODEL}`, tools: [...(RESEARCH ? [] : TOOLS), { functionDeclarations: functions }] };
@@ -651,7 +653,7 @@ server.on('connection', (app, request) => {
     open--;
     const n = (perIp.get(ip) || 1) - 1;
     if (n > 0) perIp.set(ip, n); else perIp.delete(ip);
-    usedMs += Date.now() - started;
+    usedMs += Date.now() - started; saveUsage();
     if (user) { user.open = Math.max(0, user.open - 1); userToday(pubkey).ms += Date.now() - started; }
     clearTimeout(limit);
   };
@@ -659,7 +661,7 @@ server.on('connection', (app, request) => {
   const limit = setTimeout(() => {
     toApp(JSON.stringify({ error: { message: `Talk ends after ${Math.round(MAX_SECONDS / 60)} minutes. Tap the mic to start again.` } }));
     app.close();
-  }, Math.min(MAX_SECONDS * 1000, leftMs));
+  }, Math.min(MAX_SECONDS * 1000, leftMs, Math.max(0, DAILY_MINUTES * 60_000 - usedToday())));
   console.log(`[${id}] app connected`);
   const pending = [];
   let ready = false;
@@ -753,4 +755,42 @@ server.on('connection', (app, request) => {
   });
 });
 
+// ---- Today's shared totals survive a restart -------------------------------------------------
+// The server counts in memory and runs as one instance (Cloud Run max instances 1: keep it so, or
+// two would each give out the whole day). Only today's totals for everyone are saved, so a restart
+// can't hand out the day's minutes again. Nothing about any person is kept here.
+const USAGE_DOC = () => `minipod_talk_usage/${new Date().toISOString().slice(0, 10)}`;
+let usageTimer = null;
+function saveUsage() {
+  clearTimeout(usageTimer);
+  usageTimer = setTimeout(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    fs('PATCH', USAGE_DOC(), {
+      usedMs: { integerValue: String(usedToday()) },
+      passes: { integerValue: String(issued.day === today ? issued.n : 0) },
+      searches: { integerValue: String(webToday().searches) },
+      at: { integerValue: String(Date.now()) },
+    }).catch(() => { /* not on Google Cloud (local runs), or Firestore busy: tried again next time */ });
+  }, 2000);
+}
+setInterval(saveUsage, 60_000).unref();
+async function loadUsage() {
+  const doc = await fs('GET', USAGE_DOC()).catch(() => null);
+  const n = (k) => Number(doc?.fields?.[k]?.integerValue || 0);
+  if (!doc) return;
+  const today = new Date().toISOString().slice(0, 10);
+  usedToday(); usedMs = Math.max(usedMs, n('usedMs'));
+  if (issued.day !== today) { issued.day = today; issued.n = 0; }
+  issued.n = Math.max(issued.n, n('passes'));
+  webToday().searches = Math.max(webToday().searches, n('searches'));
+}
+for (const sig of ['SIGTERM', 'SIGINT']) process.once(sig, () => { clearTimeout(usageTimer); usageTimer = null;
+  const today = new Date().toISOString().slice(0, 10);
+  fs('PATCH', USAGE_DOC(), { usedMs: { integerValue: String(usedToday()) }, passes: { integerValue: String(issued.day === today ? issued.n : 0) },
+    searches: { integerValue: String(webToday().searches) }, at: { integerValue: String(Date.now()) } })
+    .catch(() => null).finally(() => process.exit(0));
+  setTimeout(() => process.exit(0), 3000).unref();
+});
+
+await loadUsage();
 http.listen(PORT, HOST, () => console.log(`Talk bridge on ws://${HOST}:${PORT}  ·  model ${MODEL}`));

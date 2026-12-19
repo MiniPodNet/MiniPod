@@ -346,9 +346,14 @@ final class PrivateChatStore: ObservableObject {
     }
 
     func sendByMarmot(fileURL: URL, mimeType: String, duration: Int, groupIdHex: () async throws -> String) async throws {
+        // Sending waits; someone may switch accounts meanwhile. The result is only kept here while
+        // the account that sent it is still the one in use (it shows when that account is back).
+        let owner = myPubkey
         let audio = try Data(contentsOf: fileURL)
         let gid = try await groupIdHex()
-        if let id = try await marmot.sendVoiceNote(groupIdHex: gid, audio: audio, mimeType: mimeType, seconds: duration) {
+        guard myPubkey == owner else { throw PrivateMessageService.SendError.uploadFailed }
+        if let id = try await marmot.sendVoiceNote(groupIdHex: gid, audio: audio, mimeType: mimeType, seconds: duration),
+           myPubkey == owner {
             try? FileManager.default.copyItem(at: fileURL, to: newLocalFile(for: id, like: fileURL))
             heard.insert(id)
             persist()
@@ -368,10 +373,14 @@ final class PrivateChatStore: ObservableObject {
             try await sendByMarmot(fileURL: fileURL, mimeType: mimeType, duration: duration) { try await self.marmot.startDirect(peer) }
             return
         }
+        let owner = myPubkey
+        guard signer.publicKey == owner else { throw PrivateMessageService.SendError.uploadFailed }
         let audio = try Data(contentsOf: fileURL)
         let message = try await service.sendVoiceNote(audio: audio, mimeType: mimeType, durationSeconds: duration,
                                                       to: recipients, subject: subject, groupId: groupId, replyTo: replyTo, aboutClip: aboutClip,
                                                       signer: signer, blossomServers: blossomServers)
+        // Sent. Kept here only for the account that sent it; another account in use by now never gets it.
+        guard myPubkey == owner else { return }
         // Our own note plays straight from the recording; no need to download it again.
         try? FileManager.default.copyItem(at: fileURL, to: newLocalFile(for: message.id, like: fileURL))
         messages.insert(message, at: 0)
@@ -387,16 +396,19 @@ final class PrivateChatStore: ObservableObject {
               let group = group(groupId, blocked: blocked), groupId.hasPrefix("room:") == false else { return 0 }
         let voice = group.messages.filter { $0.isVoiceNote && !people.contains($0.speaker) }   // newest first
         let notes = Array((last.map { Array(voice.prefix($0)) } ?? voice).reversed())
-        guard !notes.isEmpty else { return 0 }
+        guard !notes.isEmpty, signer.publicKey == myPubkey else { return 0 }
+        let owner = myPubkey
         let notice = try await service.shareEarlierNotes(notes, with: people, members: Array(group.members),
                                                          groupId: groupId, subject: group.name, signer: signer)
+        guard myPubkey == owner else { return notice.sharedNotes ?? 0 }
         messages.insert(notice, at: 0)
         persist()
         return notice.sharedNotes ?? 0
     }
 
     func toggleHeart(_ message: NIP17.Message, signer: PrivateSigner) async -> Bool {
-        guard let service else { return false }
+        guard let service, signer.publicKey == myPubkey else { return false }
+        let owner = myPubkey
         let key = message.reactionKey
         let wasOn = hearts[key]?.contains(myPubkey) ?? false
         if wasOn { hearts[key]?.remove(myPubkey) } else { hearts[key, default: []].insert(myPubkey) }
@@ -408,6 +420,7 @@ final class PrivateChatStore: ObservableObject {
         } else {
             ok = await service.sendReaction(to: message, content: wasOn ? "-" : "❤️", signer: signer)
         }
+        guard myPubkey == owner else { return ok }
         if !ok { if wasOn { hearts[key, default: []].insert(myPubkey) } else { hearts[key]?.remove(myPubkey) } }
         return ok
     }
@@ -436,11 +449,16 @@ final class PrivateChatStore: ObservableObject {
     /// straight to their Lightning address; no public zap receipt is made.
     func zap(_ message: NIP17.Message, sats: Int, wallet: NWCClient, signer: PrivateSigner) async throws {
         guard let service else { return }
+        // Paid by, told as and shown for the account that tapped zap, never one switched to meanwhile.
+        let payer = myPubkey
+        guard signer.publicKey == payer else { throw ChatZapError.accountChanged }
         guard let address = lightningAddress(for: message.sender) else { throw ZapError.noLightningAddress }
         let invoice = try await LNURLPay.invoice(lightningAddress: address, amountSats: sats)
+        guard myPubkey == payer else { throw ChatZapError.accountChanged }
         _ = try await wallet.payInvoice(invoice)
+        guard myPubkey == payer else { return }
         // Paid: show it here even if telling the room fails.
-        let local = Rumor(pubkey: myPubkey, kind: NIP17.chatMessageKind,
+        let local = Rumor(pubkey: payer, kind: NIP17.chatMessageKind,
                           tags: [["e", message.reactionKey], [NIP17.zapTag, String(sats)], ["bolt11", invoice]], content: "")
         if let sent = await service.sendZapNote(to: message, sats: sats, invoice: invoice, signer: signer),
            let zap = NIP17.parseZap(sent) {
@@ -452,8 +470,13 @@ final class PrivateChatStore: ObservableObject {
     }
 
     enum ChatZapError: LocalizedError {
-        case paidButNotTold
-        var errorDescription: String? { "Paid, but the chat couldn't be told. Only you can see this zap." }
+        case paidButNotTold, accountChanged
+        var errorDescription: String? {
+            switch self {
+            case .paidButNotTold: return "Paid, but the chat couldn't be told. Only you can see this zap."
+            case .accountChanged: return "You switched accounts while this was getting ready, so nothing was paid."
+            }
+        }
     }
 
     // MARK: On this phone only

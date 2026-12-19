@@ -278,7 +278,7 @@ final class RelayConnection: NSObject, URLSessionWebSocketDelegate {
 
             // Relays are untrusted: drop events whose id/signature don't check out.
             guard event.isValid(verifiedIds: verifiedIds) else {
-                log.error("[Relay:\(self.url.host ?? "", privacy: .public)] dropped event with invalid id/signature (kind \(event.kind))")
+                log.error("[Relay:\(self.url.host ?? "", privacy: .private)] dropped event with invalid id/signature (kind \(event.kind))")
                 return
             }
             // Reject events dated more than 15 minutes ahead, so forged events can't pin

@@ -385,9 +385,14 @@ class PrivateChatStore(
         marmotReady && (marmot.directChat(peer) != null || runCatching { marmot.hasJoinKey(peer) }.getOrDefault(false))
 
     private suspend fun sendByMarmot(file: File, duration: Int, groupIdHex: suspend () -> String) {
+        // Sending waits; someone may switch accounts meanwhile. The result is only kept here while
+        // the account that sent it is still the one in use.
+        val owner = myPubkey
         val audio = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { file.readBytes() }
-        val id = marmot.sendVoiceNote(groupIdHex(), audio, "audio/mp4", duration)
-        if (id != null) {
+        val gid = groupIdHex()
+        if (myPubkey != owner) throw PrivateMessageService.SendError.UploadFailed
+        val id = marmot.sendVoiceNote(gid, audio, "audio/mp4", duration)
+        if (id != null && myPubkey == owner) {
             runCatching { file.copyTo(localFile(id), overwrite = true) }
             heard = heard + id
             persist()
@@ -489,8 +494,12 @@ class PrivateChatStore(
             sendByMarmot(file, duration) { marmot.startDirect(peer) }
             return
         }
+        val owner = myPubkey
+        if (signer.publicKeyHex != owner) throw PrivateMessageService.SendError.UploadFailed
         val audio = file.readBytes()
         val message = service.sendVoiceNote(audio, "audio/mp4", duration, recipients, subject, groupId, replyTo, aboutClip, signer)
+        // Sent. Kept here only for the account that sent it; another account in use by now never gets it.
+        if (myPubkey != owner) return
         // Our own note plays straight from the recording; no need to download it again.
         runCatching { file.copyTo(localFile(message.id), overwrite = true) }
         messages = listOf(message) + messages
@@ -499,6 +508,8 @@ class PrivateChatStore(
     }
 
     suspend fun toggleHeart(m: Nip17.Message, signer: PrivateSigner): Boolean {
+        if (signer.publicKeyHex != myPubkey) return false
+        val owner = myPubkey
         val wasOn = hasHeart(m)
         fun set(on: Boolean) { hearts = hearts + (m.reactionKey to (hearts[m.reactionKey].orEmpty().let { if (on) it + myPubkey else it - myPubkey })) }
         set(!wasOn)
@@ -506,6 +517,7 @@ class PrivateChatStore(
             val reaction = myMarmotHearts[m.id]
             if (wasOn && reaction != null) marmot.unreact(reaction, m.id) else if (wasOn) true else marmot.react(m.id, "❤️")
         } else runCatching { service.sendReaction(m, if (wasOn) "-" else "❤️", signer) }.getOrDefault(false)
+        if (myPubkey != owner) return ok
         if (!ok) set(wasOn)
         return ok
     }
@@ -525,11 +537,16 @@ class PrivateChatStore(
      * Returns false when it was paid but the chat couldn't be told.
      */
     suspend fun zap(m: Nip17.Message, sats: Long, signer: PrivateSigner, pay: suspend (address: String, sats: Long) -> String): Boolean {
+        // Paid by, told as and shown for the account that tapped zap, never one switched to meanwhile.
+        val payer = myPubkey
+        if (signer.publicKeyHex != payer) throw IllegalStateException("You switched accounts while this was getting ready, so nothing was paid.")
         val address = lightningAddress(m.sender) ?: throw IllegalStateException("They haven't set up a lightning address")
         val invoice = pay(address, sats)
+        if (myPubkey != payer) return true
         val sent = runCatching { service.sendZapNote(m, sats, invoice, signer) }.getOrNull()
+        if (myPubkey != payer) return sent != null
         val zap = sent?.let { Nip17.parseZap(it) }
-            ?: Nip17.parseZap(net.minipod.android.core.nostr.nips.Rumor(myPubkey, Nip17.CHAT_MESSAGE_KIND,
+            ?: Nip17.parseZap(net.minipod.android.core.nostr.nips.Rumor(payer, Nip17.CHAT_MESSAGE_KIND,
                 listOf(listOf("e", m.reactionKey), listOf(Nip17.ZAP_TAG, sats.toString()), listOf("bolt11", invoice)), ""))
         if (zap != null) chatZaps = chatZaps + (zap.id to zap)
         return sent != null

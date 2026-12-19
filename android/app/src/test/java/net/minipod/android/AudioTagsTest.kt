@@ -77,6 +77,22 @@ class AudioTagsTest {
     }
 
     /** Runs the shared sample files when AUDIO_FIXTURES names their folder; writes out-kt-<name> next to them. */
+    @Test fun paddingIsEmptiedInCaseItHidesText() {
+        val ftyp = bytes(be(16), "ftypM4A ", be(0))
+        val free = bytes(be(8 + 6), "free", "SECRET")
+        val skip = bytes(be(8 + 6), "skip", "SECRET")
+        val inner = bytes(be(8 + 6), "free", "SECRET")
+        val moov = bytes(be(8 + inner.size), "moov", inner)
+        val mdat = bytes(be(12), "mdat", be(42))
+        val m4a = bytes(ftyp, free, skip, moov, mdat)
+        val out = AudioTags.strip(m4a)
+        assertEquals(m4a.size, out.size)
+        assertFalse(out.has("SECRET"))
+        val info = bytes(0, 0, 0, 34, ByteArray(34) { 1 })
+        val padding = bytes(0x81, 0, 0, 6, "SECRET")
+        assertFalse(AudioTags.strip(bytes("fLaC", info, padding, 0xff, 0xf8, ByteArray(20) { 2 })).has("SECRET"))
+    }
+
     @Test fun sampleFiles() {
         val dir = System.getenv("AUDIO_FIXTURES")?.let { java.io.File(it) } ?: return
         for (f in dir.listFiles()!!.filter { it.name.startsWith("tagged") || it.name.startsWith("bad") || it.name.startsWith("unknown") }.sortedBy { it.name }) {

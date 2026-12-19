@@ -17,10 +17,12 @@ interface Login {
   /** Made here, so nobody has another copy of its key unless it's been backed up. */
   generated?: boolean
 }
-export interface Template { kind: number; created_at?: number; tags: string[][]; content: string }
+/** `as`: the account this is for. Set it on anything that waited after it started (an upload, a
+ *  relay, a wallet): if another account is in use by the time it's signed, nothing is signed. */
+export interface Template { kind: number; created_at?: number; tags: string[][]; content: string; as?: string }
 
 interface Extension {
-  getPublicKey(): Promise<string>; signEvent(e: Required<Template>): Promise<NostrEvent>
+  getPublicKey(): Promise<string>; signEvent(e: Required<Omit<Template, 'as'>>): Promise<NostrEvent>
   nip44?: { encrypt(peer: string, text: string): Promise<string>; decrypt(peer: string, text: string): Promise<string> }
 }
 const extension = () => (window as unknown as { nostr?: Extension }).nostr
@@ -134,6 +136,15 @@ export const useAuth = create<Auth>((set, get) => ({
 }))
 
 export const me = () => useAuth.getState().pubkey
+
+/** Thrown when something started for one account would finish under another. */
+export class AccountChanged extends Error {
+  constructor() { super('You switched accounts while this was getting ready, so nothing was done.') }
+}
+/** Stops here if `pk` (the account that started this) is no longer the one in use. */
+export function stillMe(pk: string) { if (!pk || me() !== pk) throw new AccountChanged() }
+/** Signing that only ever signs as `pk`. */
+export const signAs = (pk: string) => (t: Template) => sign({ ...t, as: pk })
 /** Every account signed in on this device, oldest first. */
 export const accounts = (): { pubkey: string; type: Login['type'] }[] =>
   read().sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map(l => ({ pubkey: l.pubkey, type: l.type }))
@@ -162,9 +173,10 @@ function remoteSigner(login: Login): RemoteSigner {
 }
 
 /** NIP-44 with the account's key, wherever it's kept. Private chats and Ask's memory use it. */
-export async function encrypt44(peer: string, text: string): Promise<string> {
+export async function encrypt44(peer: string, text: string, as?: string): Promise<string> {
   const { login } = useAuth.getState()
   if (!login) throw new Error('Sign in first')
+  if (as !== undefined && login.pubkey !== as) throw new AccountChanged()
   ensureHere(login)
   if (login.type === 'nsec') return nip44.encrypt(text, nip44.getConversationKey(nsecHex((login.data as { nsec: string }).nsec), peer))
   if (login.type === 'extension') {
@@ -175,9 +187,10 @@ export async function encrypt44(peer: string, text: string): Promise<string> {
   return remoteSigner(login).nip44Encrypt(peer, text)
 }
 
-export async function decrypt44(peer: string, text: string): Promise<string> {
+export async function decrypt44(peer: string, text: string, as?: string): Promise<string> {
   const { login } = useAuth.getState()
   if (!login) throw new Error('Sign in first')
+  if (as !== undefined && login.pubkey !== as) throw new AccountChanged()
   ensureHere(login)
   if (login.type === 'nsec') return nip44.decrypt(text, nip44.getConversationKey(nsecHex((login.data as { nsec: string }).nsec), peer))
   if (login.type === 'extension') {
@@ -191,6 +204,7 @@ export async function decrypt44(peer: string, text: string): Promise<string> {
 export async function sign(t: Template): Promise<NostrEvent> {
   const { login } = useAuth.getState()
   if (!login) throw new Error('Sign in first')
+  if (t.as !== undefined && login.pubkey !== t.as) throw new AccountChanged()
   ensureHere(login)
   const template = { kind: t.kind, created_at: t.created_at ?? now(), tags: t.tags, content: t.content }
   let event: NostrEvent
