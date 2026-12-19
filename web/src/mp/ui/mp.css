@@ -213,6 +213,7 @@
 
 /* Toasts */
 .mp .toasts { position: absolute; z-index: 60; left: 0; right: 0; top: calc(var(--safe-t) + 60px); display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; padding: 0 20px; }
+.mp .toast-link { pointer-events: auto; margin-left: 4px; padding: 6px 12px; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-weight: 600; text-decoration: none; white-space: nowrap; }
 .mp .toast { padding: 10px 16px; border-radius: 20px; font-size: 15px; font-weight: 500; animation: mp-pop .18s ease-out; display: flex; gap: 8px; align-items: center; max-width: 420px; }
 .mp[data-style='dark'] .toast.glass, .mp[data-style='ember'] .toast.glass, .mp[data-style='forest'] .toast.glass { background: rgba(44,44,46,.94); }
 

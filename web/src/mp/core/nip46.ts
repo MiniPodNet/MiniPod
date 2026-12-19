@@ -5,11 +5,14 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils'
 import { isAllowedRelay, isHex64, now, type NostrEvent } from './nostr'
 import { RelayPool } from './pool'
 
-export const SIGNER_PERMISSIONS = [...[0, 3, 5, 6, 7, 13, 16, 1222, 1984, 9734, 10003, 10050, 22242, 24242, 27235, 30000, 30078, 31338].map(k => `sign_event:${k}`), 'nip44_encrypt', 'nip44_decrypt'].join(',')
+// 443, 30443 and 10051: Marmot private groups (join keys and where they're kept).
+export const SIGNER_PERMISSIONS = [...[0, 3, 5, 6, 7, 13, 16, 443, 1222, 1984, 9734, 10003, 10050, 10051, 22242, 24242, 27235, 30000, 30078, 30443, 31338].map(k => `sign_event:${k}`), 'nip44_encrypt', 'nip44_decrypt'].join(',')
 
 export interface RemoteSession { bunkerPubkey: string; clientKey: string; relays: string[] }
 
 export class SignerError extends Error {}
+/** The signer didn't answer at all (as opposed to answering no): asking again later can work. */
+export class SignerAway extends SignerError {}
 
 const randomId = () => bytesToHex(crypto.getRandomValues(new Uint8Array(8)))
 
@@ -51,7 +54,7 @@ export class RemoteSigner {
   close() {
     this.stop?.()
     this.pool.close()
-    for (const p of this.pending.values()) p.reject(new SignerError("Couldn't reach your signer. Check the connection and try again."))
+    for (const p of this.pending.values()) p.reject(new SignerAway("Couldn't reach your signer. Check the connection and try again."))
     this.pending.clear()
     this.invitation?.reject(new SignerError('Cancelled'))
     this.invitation = null
@@ -112,7 +115,7 @@ export class RemoteSigner {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
-        reject(new SignerError("Your signer didn't answer. Open it, approve MiniPod, then try again."))
+        reject(new SignerAway("Your signer didn't answer. Open it, approve MiniPod, then try again."))
       }, timeout)
       this.pending.set(id, {
         resolve: v => { clearTimeout(timer); resolve(v) },
@@ -157,8 +160,10 @@ export class RemoteSigner {
   }
 
   /** NIP-44, for private chats and Ask's memory. The key stays in the signer. */
-  nip44Encrypt(peer: string, text: string) { return this.request('nip44_encrypt', [peer, text]) }
-  nip44Decrypt(peer: string, text: string) { return this.request('nip44_decrypt', [peer, text]) }
+  // 30 seconds, as on the phones: reading the inbox asks for many, and a signer that's away
+  // shouldn't hold each one for a minute.
+  nip44Encrypt(peer: string, text: string) { return this.request('nip44_encrypt', [peer, text], 30_000) }
+  nip44Decrypt(peer: string, text: string) { return this.request('nip44_decrypt', [peer, text], 30_000) }
 
   async sign(template: { pubkey: string; kind: number; created_at: number; tags: string[][]; content: string }): Promise<NostrEvent> {
     const signed = JSON.parse(await this.request('sign_event', [JSON.stringify(template)])) as NostrEvent

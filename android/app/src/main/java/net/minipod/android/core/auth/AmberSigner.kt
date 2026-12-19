@@ -106,7 +106,7 @@ class AmberSigner(
             val answer = askOnScreen("sign_event", eventJson, null)
             answer.getStringExtra("event")?.let { json ->
                 runCatching { gson.fromJson(json, NostrEvent::class.java) }.getOrNull()
-                    ?.takeIf { it.pubkey == publicKeyHex && it.isValid() }
+                    ?.takeIf { it.pubkey == publicKeyHex && it.isValid() && it.isWhatWasAsked(event) }
                     ?.let { return@withContext it }
             }
             val sig = (answer.getStringExtra("signature") ?: answer.getStringExtra("result")) ?: error("Signer returned no signature")
@@ -129,7 +129,7 @@ class AmberSigner(
             // Prefer the full signed event when the signer returns it.
             column("event")?.let { json ->
                 runCatching { gson.fromJson(json, NostrEvent::class.java) }.getOrNull()
-                    ?.takeIf { it.sig.isNotBlank() && it.isValid() }
+                    ?.takeIf { it.sig.isNotBlank() && it.pubkey == publicKeyHex && it.isValid() && it.isWhatWasAsked(event) }
                     ?.let { return@withContext it }
             }
 
@@ -143,9 +143,13 @@ class AmberSigner(
                 tags = event.tags,
                 content = event.content,
                 sig = sig
-            )
+            ).also { check(it.isValid()) { "Your signer app signed with a different account. Switch back to this account in it, or sign in again." } }
         }
     }
+
+    /** A signer that changed the words or tags signed something else. */
+    private fun NostrEvent.isWhatWasAsked(asked: UnsignedEvent) =
+        kind == asked.kind && content == asked.content && tags == asked.tags
 
     private fun sha256Hex(input: String): String =
         Nip19.bytesToHex(MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8)))

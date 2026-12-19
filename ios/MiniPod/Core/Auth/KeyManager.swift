@@ -245,7 +245,6 @@ final class KeyManager: ObservableObject {
             client.disconnect()
             throw error
         }
-        client.onAuthURL = nil
         try await useSigner(client)
     }
 
@@ -281,6 +280,7 @@ final class KeyManager: ObservableObject {
         guard !userPubkeyHex.isEmpty else { throw KeyError.invalidBunkerURI }
         let userNpub = try NIP19.encodePubkey(hexPubkey: userPubkeyHex)
         signedOut.remove(userPubkeyHex)   // signed in with it again, on purpose
+        client.onAuthURL = NIP46Client.openApprovalPage
 
         let old = await MainActor.run { () -> String in
             let old = publicKeyHex
@@ -469,6 +469,7 @@ final class KeyManager: ObservableObject {
             return
         }
 
+        client.onAuthURL = NIP46Client.openApprovalPage
         client.resume(userPubkey: userPubkey)
         publicKeyHex = userPubkey
         publicKeyNpub = userNpub

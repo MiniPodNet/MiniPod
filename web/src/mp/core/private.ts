@@ -10,6 +10,7 @@ import { pool } from './relays'
 import { uploadPrivateNote } from './blossom'
 import { bolt11AmountMsats } from '@/utils/bolt11'
 import { decrypt44, encrypt44, me, sign, signAs } from '../state/auth'
+import { SignerAway } from './nip46'
 import { noteSent } from './push'
 
 export const CHAT_KIND = 14
@@ -163,7 +164,11 @@ async function unwrap(wrap: NostrEvent): Promise<Rumor | null> {
     // time instead. (The note's own id still comes from the date it was written with.)
     const created_at = r.created_at > now() + 900 ? Math.min(wrap.created_at, now()) : r.created_at
     return { ...r, created_at, content: r.content ?? '', id }
-  } catch { return null }
+  } catch (e) {
+    // A signer that didn't answer isn't "not for us": the caller stops asking and tries later.
+    if (e instanceof SignerAway) throw e
+    return null
+  }
 }
 
 // MARK: Relays
@@ -282,10 +287,17 @@ export async function fetchMessages(since: number | undefined, arrived: (soFar: 
   const out = new Map<string, Message>(), reactions = new Map<string, Reaction>(), zaps = new Map<string, ChatZap>()
   const soFar = (): Inbox => ({ messages: [...out.values()], reactions: [...reactions.values()].sort((a, b) => a.createdAt - b.createdAt), zaps: [...zaps.values()] })
   const opened = new Set<string>() // wraps, so each is decrypted once
+  let noAnswer = 0 // requests in a row a signer app left unanswered
   const open = async (wrap: NostrEvent) => {
     if (opened.has(wrap.id) || !wrap.tags.some(t => t[0] === 'p' && t[1] === mine)) return
+    const known = openedWraps.get(mine + wrap.id)
+    // After two in a row, asking for every other note would only wait as long each time.
+    if (!known && noAnswer >= 2) return
+    let rumor: Rumor | null | undefined = known
+    if (!known) {
+      try { rumor = await unwrap(wrap); noAnswer = 0 } catch { noAnswer++; return }
+    }
     opened.add(wrap.id)
-    const rumor = openedWraps.get(mine + wrap.id) ?? await unwrap(wrap)
     if (rumor && me() === mine) openedWraps.set(mine + wrap.id, rumor)
     if (!rumor || (rumor.pubkey !== mine && !values(rumor.tags, 'p').includes(mine))) return
     const m = parse(rumor)
@@ -301,7 +313,8 @@ export async function fetchMessages(since: number | undefined, arrived: (soFar: 
     work = work.then(async () => { for (const wrap of wraps) await open(wrap); arrived(soFar()) })
   })
   await work
-  return answered ? soFar() : null
+  // Null when the signer didn't answer too: the notes left unopened are asked for again.
+  return answered && noAnswer < 2 ? soFar() : null
 }
 
 // MARK: Voice note files (AES-256-GCM, 12-byte nonce, tag appended)

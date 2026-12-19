@@ -30,7 +30,7 @@ export type Sheet =
   | { type: 'askConsent'; onYes: () => void }
   | { type: 'actions'; title: string; message?: string; actions: { label: string; destructive?: boolean; run: () => void }[] }
 
-export interface Toast { id: number; text: string; type: 'info' | 'success' | 'error' }
+export interface Toast { id: number; text: string; type: 'info' | 'success' | 'error'; link?: { label: string; href: string } }
 
 interface App {
   style: Style
@@ -47,7 +47,7 @@ interface App {
   open: (s: Sheet) => void
   close: () => void
   closeAll: () => void
-  toast: (text: string, type?: Toast['type']) => void
+  toast: (text: string, type?: Toast['type'], link?: Toast['link']) => void
   set: (patch: Partial<Pick<App, 'search' | 'expanded' | 'barHidden' | 'newClip'>>) => void
 }
 
@@ -68,15 +68,16 @@ export const useApp = create<App>((set, get) => ({
   open: sheet => set({ sheets: [...get().sheets, sheet] }),
   close: () => set({ sheets: get().sheets.slice(0, -1) }),
   closeAll: () => set({ sheets: [] }),
-  toast: (text, type = 'info') => {
+  toast: (text, type = 'info', link) => {
     const id = ++toastId
-    set({ toasts: [...get().toasts.slice(-1), { id, text, type }] })
-    setTimeout(() => set({ toasts: get().toasts.filter(t => t.id !== id) }), type === 'error' ? 4200 : 2600)
+    set({ toasts: [...get().toasts.slice(-1), { id, text, type, link }] })
+    // One with a button stays long enough to tap it.
+    setTimeout(() => set({ toasts: get().toasts.filter(t => t.id !== id) }), link ? 20000 : type === 'error' ? 4200 : 2600)
   },
   set: patch => set(patch),
 }))
 
-export const toast = (text: string, type?: Toast['type']) => useApp.getState().toast(text, type)
+export const toast = (text: string, type?: Toast['type'], link?: Toast['link']) => useApp.getState().toast(text, type, link)
 export const openSheet = (s: Sheet) => useApp.getState().open(s)
 
 export function haptic(ms = 8) { try { navigator.vibrate?.(ms) } catch { /* not supported */ } }

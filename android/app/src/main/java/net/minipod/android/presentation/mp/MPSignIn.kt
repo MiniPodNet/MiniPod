@@ -296,7 +296,7 @@ fun MPSignInScreen(
 private val secret = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Done)
 
 /** What MiniPod signs, so a signer app can approve it all at once (NIP-55). */
-private val signerPermissions = (listOf(0, 3, 5, 6, 7, 13, 16, 1222, 1984, 9734, 10003, 10050, 22242, 24242, 27235, 30000, 30078, 31338).map { """{"type":"sign_event","kind":$it}""" } +
+private val signerPermissions = (listOf(0, 3, 5, 6, 7, 13, 16, 443, 1222, 1984, 9734, 10003, 10050, 10051, 22242, 24242, 27235, 30000, 30078, 30443, 31338).map { """{"type":"sign_event","kind":$it}""" } +
     listOf("nip44_encrypt", "nip44_decrypt", "nip04_decrypt").map { """{"type":"$it"}""" }).joinToString(",", "[", "]")
 
 @Composable

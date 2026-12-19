@@ -55,7 +55,8 @@ class Nip46Client(
 
     companion object {
         /** What MiniPod publishes, so a signer can approve it all at once. */
-        val PERMISSIONS = (listOf(0, 3, 5, 6, 7, 13, 16, 1222, 1984, 9734, 10003, 10050, 22242, 24242, 27235, 30000, 30078, 31338).map { "sign_event:$it" } +
+        // 443, 30443 and 10051: Marmot private groups (join keys and where they're kept).
+        val PERMISSIONS = (listOf(0, 3, 5, 6, 7, 13, 16, 443, 1222, 1984, 9734, 10003, 10050, 10051, 22242, 24242, 27235, 30000, 30078, 30443, 31338).map { "sign_event:$it" } +
             // Private notes (NIP-17): sealing (kind 13) needs encryption by the signer, and reading
             // old NIP-04 messages needs it to decrypt them.
             listOf("nip44_encrypt", "nip44_decrypt", "nip04_decrypt")).joinToString(",")
@@ -179,7 +180,9 @@ class Nip46Client(
                 val from = invitation?.takeIf { remotePubkeyHex.isEmpty() }
                 // An invitation hears whoever answers it, also an answer sent a moment ago.
                 val req = if (from != null) """["REQ","$subscriptionId",{"kinds":[24133],"#p":["$clientPubkeyHex"],"since":${from.since}}]"""
-                else """["REQ","$subscriptionId",{"kinds":[24133],"authors":["$remotePubkeyHex"],"#p":["$clientPubkeyHex"],"limit":0}]"""
+                // Answers from the last two minutes too: the signer may have answered while the
+                // connection was down. Answers to nothing waiting are ignored.
+                else """["REQ","$subscriptionId",{"kinds":[24133],"authors":["$remotePubkeyHex"],"#p":["$clientPubkeyHex"],"since":${System.currentTimeMillis() / 1000 - 120}}]"""
                 ws.send(req)
                 if (!opened.isCompleted) opened.complete(Unit)
             }
@@ -258,7 +261,9 @@ class Nip46Client(
 
         // The remote signer must return our own event, correctly signed by the user's key.
         // Verify before trusting it (defends against a malicious relay swapping the result).
-        if (signed.pubkey != publicKeyHex || !signed.isValid()) {
+        // And it must be what was asked for: a signer that changed the words or tags signed something else.
+        if (signed.pubkey != publicKeyHex || !signed.isValid() ||
+            signed.kind != event.kind || signed.content != event.content || signed.tags != event.tags) {
             throw Nip46Exception("Your signer couldn't sign that.")
         }
         return signed

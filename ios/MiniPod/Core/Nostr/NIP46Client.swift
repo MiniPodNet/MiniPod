@@ -78,8 +78,16 @@ final class NIP46Client: ObservableObject, EventSigner {
     /// for the answer, as NIP-46 asks. Without it, such a request fails.
     var onAuthURL: ((String) -> Void)?
 
+    /// Once signed in: the signer's approval page opens in the browser, and the request waits for
+    /// the yes (nsec.app and others ask there for each new kind of request).
+    static func openApprovalPage(_ link: String) {
+        guard let url = URL(string: link), url.scheme?.lowercased() == "https" else { return }
+        Task { @MainActor in UIApplication.shared.open(url) }
+    }
+
     /// What MiniPod publishes, so a signer can approve it all at once.
-    static let permissions = ([0, 3, 5, 6, 7, 13, 16, 1222, 1984, 9734, 10003, 10050, 22242, 24242, 27235, 30000, 30078, 31338].map { "sign_event:\($0)" }
+    // 443, 30443 and 10051: Marmot private groups (join keys and where they're kept).
+    static let permissions = ([0, 3, 5, 6, 7, 13, 16, 443, 1222, 1984, 9734, 10003, 10050, 10051, 22242, 24242, 27235, 30000, 30078, 30443, 31338].map { "sign_event:\($0)" }
         // Private notes (NIP-17): sealing (kind 13) needs encryption by the signer, and reading old
         // NIP-04 messages needs it to decrypt them.
         + ["nip44_encrypt", "nip44_decrypt", "nip04_decrypt"]).joined(separator: ",")
@@ -87,6 +95,9 @@ final class NIP46Client: ObservableObject, EventSigner {
     /// Waiting for a signer to answer a nostrconnect:// invitation.
     private var invitation: (secret: String, since: Int, answer: CheckedContinuation<Void, Error>)?
     private var foregroundObserver: NSObjectProtocol?
+    /// Approving often means opening the signer app, and iOS drops this app's connections meanwhile.
+    /// Coming back, they open again and pick up answers sent while it was away.
+    private var returnObserver: NSObjectProtocol?
 
     // MARK: - Channel keypair
 
@@ -132,7 +143,15 @@ final class NIP46Client: ObservableObject, EventSigner {
             ?? secp256k1.Signing.PrivateKey()
         clientPrivkeyBytes = Array(channelKey.dataRepresentation)
         clientPubkeyHex = NIP19.bytesToHex(channelKey.publicKey.xonly.bytes)
+        returnObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, !self.remotePubkeyHex.isEmpty, self.clientPrivkeyBytes.count == 32 else { return }
+            self.reopenSockets()
+        }
     }
+
+    deinit { if let returnObserver { NotificationCenter.default.removeObserver(returnObserver) } }
 
     // MARK: - Connect
 
@@ -278,7 +297,10 @@ final class NIP46Client: ObservableObject, EventSigner {
             filter["since"] = queue.sync { invitation?.since } ?? Int(Date().timeIntervalSince1970)
         } else {
             filter["authors"] = [remotePubkeyHex]
-            filter["limit"] = 0
+            // Answers from the last two minutes too: the signer may have answered while the
+            // connection was down (MiniPod paused while the person approved in the signer app).
+            // Answers to nothing waiting are ignored.
+            filter["since"] = Int(Date().timeIntervalSince1970) - 120
         }
         let reqString: String? = {
             guard let data = try? JSONSerialization.data(withJSONObject: ["REQ", subscriptionId, filter]) else { return nil }
@@ -350,7 +372,9 @@ final class NIP46Client: ObservableObject, EventSigner {
 
         // The remote signer must return our own event, correctly signed by the user's key.
         // Verify before trusting it (defends against a malicious relay swapping the result).
-        guard signed.pubkey == publicKey, signed.isValid() else {
+        // And it must be what was asked for: a signer that changed the words or tags signed something else.
+        guard signed.pubkey == publicKey, signed.isValid(),
+              signed.kind == event.kind, signed.content == event.content, signed.tags == event.tags else {
             throw NIP46Error.signingFailed
         }
 

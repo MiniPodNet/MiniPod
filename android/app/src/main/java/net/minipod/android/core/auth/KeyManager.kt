@@ -282,6 +282,14 @@ class KeyManager(
     }
 
     /** Signs in with a connected signer and keeps the session for later launches. */
+    private fun openApprovalPage(link: String) {
+        val uri = runCatching { android.net.Uri.parse(link) }.getOrNull()?.takeIf { it.scheme.equals("https", true) } ?: return
+        runCatching {
+            appContext.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
     private fun useSigner(client: Nip46Client, uri: String) {
         val userPubkeyHex = client.publicKeyHex
         if (userPubkeyHex.length != 64) throw KeyError.InvalidBunkerURI
@@ -293,6 +301,9 @@ class KeyManager(
         privateKeyBytes      = ByteArray(0)
         amberSigner          = null
         bunkerClient         = client
+        // Once signed in, the signer's approval page opens in the browser and the request waits for
+        // the yes (nsec.app and others ask there for each new kind of request).
+        client.onAuthChallenge = ::openApprovalPage
         _publicKeyHex.value  = userPubkeyHex
         _publicKeyNpub.value = npub
         _loginMethod.value   = LoginMethod.BUNKER
@@ -321,7 +332,7 @@ class KeyManager(
             require(hrp == "npub" && bytes.size == 32) { "Invalid signer pubkey" }
             Nip19.bytesToHex(bytes)
         } else raw.lowercase()
-        require(pubHex.length == 64) { "Invalid signer pubkey" }
+        require(pubHex.length == 64 && pubHex.all { it in "0123456789abcdef" }) { "Invalid signer pubkey" }
 
         val pkg = signerPackage.ifBlank { DEFAULT_AMBER_PACKAGE }
         val npub = Nip19.encodeNpub(pubHex)

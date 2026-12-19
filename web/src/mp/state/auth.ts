@@ -40,6 +40,14 @@ const nsecHex = (nsec: string): Uint8Array => {
 
 let remote: RemoteSigner | null = null
 
+/** Where a signer app's request to approve in the browser goes once signed in (sign-in has its own). */
+let approval: ((url: string) => void) | null = null
+export function onSignerApproval(show: (url: string) => void) {
+  approval = show
+  return () => { if (approval === show) approval = null }
+}
+const askApproval = (url: string) => approval?.(url)
+
 interface Auth {
   login: Login | null
   pubkey: string
@@ -97,6 +105,7 @@ export const useAuth = create<Auth>((set, get) => ({
     }
     remote?.close()
     remote = signer ?? null
+    if (remote) remote.onAuthUrl = askApproval
     set({ login, pubkey: login.pubkey, backedUp: isBackedUp(login) })
   },
   signOut: async () => {
@@ -168,6 +177,7 @@ function remoteSigner(login: Login): RemoteSigner {
   if (!remote) {
     const d = login.data as { bunkerPubkey: string; clientNsec: string; relays: string[] }
     remote = RemoteSigner.restore({ bunkerPubkey: d.bunkerPubkey, clientKey: bytesToHex(nsecHex(d.clientNsec)), relays: d.relays })
+    remote.onAuthUrl = askApproval
   }
   return remote
 }
@@ -217,7 +227,10 @@ export async function sign(t: Template): Promise<NostrEvent> {
   } else {
     event = await remoteSigner(login).sign({ ...template, pubkey: login.pubkey })
   }
-  if (event.pubkey !== login.pubkey || !verifyEvent(event as never)) throw new Error("That couldn't be signed with your account")
+  if (login.type === 'extension' && event?.pubkey && event.pubkey !== login.pubkey) {
+    throw new Error('Your Nostr extension is using a different account now. Switch back to it in the extension, or sign in again.')
+  }
+  if (event?.pubkey !== login.pubkey || !verifyEvent(event as never)) throw new Error("That couldn't be signed with your account")
   return event
 }
 
@@ -249,7 +262,8 @@ export function signInWithKey(text: string) {
 export async function signInWithExtension() {
   const ext = extension()
   if (!ext) throw new Error('No Nostr extension found in this browser.')
-  const pubkey = (await ext.getPublicKey()).toLowerCase()
+  const pubkey = String(await ext.getPublicKey() ?? '').toLowerCase()
+  if (!/^[0-9a-f]{64}$/.test(pubkey)) throw new Error("Your Nostr extension didn't share an account. Unlock it, then try again.")
   useAuth.getState().signIn({ type: 'extension', pubkey, data: null })
 }
 
