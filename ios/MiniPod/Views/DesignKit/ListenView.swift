@@ -1240,11 +1240,12 @@ struct ListenView: View {
                         replies: index == feedVM.currentIndex && post.commentsCount > 0 ? threads.loader(for: post, relayPool: relayPool) : nil,
                         feedOnly: true,
                         audience: post.audience,
-                        onAudience: post.isFriendsOnly && post.isMine(keyManager.publicKeyHex) ? { showFriends = true } : nil
+                        onAudience: post.isFriendsOnly && post.isMine(keyManager.publicKeyHex) ? { showFriends = true } : nil,
+                        onShelf: true
                     )
                     // As in the design: the playing card a little wider than the up-next cards.
                     .padding(.horizontal, index == feedVM.currentIndex ? 10 : 12)
-                    .padding(.bottom, index == feedVM.currentIndex ? 14 : 8)
+                    .padding(.bottom, index == feedVM.currentIndex ? 14 : 6)
                 }
                 .id(post.id)
                 .onAppear {
@@ -2774,6 +2775,8 @@ struct ListenCard: View {
     var audience: MPAudience = .publicPost
     /// Tapping the badge (groups: opens the group page).
     var onAudience: (() -> Void)? = nil
+    /// Home: a clip that isn't playing is a cassette case seen from the spine, stacked like on a shelf.
+    var onShelf = false
 
     @State private var showsMore = false
 
@@ -2783,7 +2786,7 @@ struct ListenCard: View {
         Group {
             if isCurrent { playingCard } else { restingCard }
         }
-        .background { if isCurrent { MPCassetteFrame() } else { MPCardBackground(isPlaying: false) } }
+        .background { if isCurrent { MPCassetteFrame() } else if !onShelf { MPCardBackground(isPlaying: false) } }
         .animation(.easeOut(duration: 0.22), value: footer != nil)
     }
 
@@ -3039,7 +3042,7 @@ struct ListenCard: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(title)
-                MPMiniDots(seed: Self.seed(post.id), columns: 14)
+                MPMiniDots(seed: Self.seed(post.id), columns: onShelf ? 9 : 14)
                     .accessibilityHidden(true)
                 if post.duration > 0 {
                     Text(Self.clock(post.duration))
@@ -3051,15 +3054,22 @@ struct ListenCard: View {
                 MPPlayButton(isPlaying: false, isCurrent: false, size: 32, action: onPlay)
                     .frame(width: 36, height: 36)
             }
-            MPActionRow(actions: actions, quiet: true, compactHeight: true)
-                .padding(.leading, 40)
-                .padding(.top, 2)
+            if onShelf {
+                // On a cassette case the row spans the label, as on the playing cassette.
+                MPActionRow(actions: actions, compactHeight: true)
+                    .padding(.horizontal, 2)
+            } else {
+                MPActionRow(actions: actions, quiet: true, compactHeight: true)
+                    .padding(.leading, 40)
+                    .padding(.top, 2)
+            }
             if let footer { footer.padding(.top, 2) }
         }
-        .padding(.top, 11)
-        .padding(.leading, 13)
-        .padding(.trailing, 9)
-        .padding(.bottom, 2)
+        .padding(.top, onShelf ? 9 : 11)
+        .padding(.leading, onShelf ? 10 : 13)
+        .padding(.trailing, onShelf ? 7 : 9)
+        .padding(.bottom, onShelf ? 1 : 2)
+        .modifier(MPCassetteCase(on: onShelf))
         // Heard clips step back a little, but stay readable.
         .opacity(isHeard ? 0.62 : 1)
     }

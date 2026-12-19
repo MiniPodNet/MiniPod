@@ -351,3 +351,78 @@ struct MPKeyStyle: ButtonStyle {
             .animation(.easeOut(duration: 0.08), value: down)
     }
 }
+
+
+// MARK: Cassette case
+
+/// Home's up-next clips: a cassette case seen from the spine, stacked like on a shelf. Clear plastic
+/// around the card, which sits inside as the printed label in its own colours, with everything it
+/// always has. Hinge caps with a pin at each end, a shine along the top. Only a few points taller.
+struct MPCassetteCase: ViewModifier {
+    @Environment(\.mpPalette) private var palette
+    let on: Bool
+
+    func body(content: Content) -> some View {
+        if on {
+            content
+                .background(label)
+                .overlay(shine.allowsHitTesting(false))
+                .padding(.vertical, 3)
+                .padding(.horizontal, 8)
+                .background(plastic)
+                .overlay(alignment: .leading) { hinge.padding(.leading, 1) }
+                .overlay(alignment: .trailing) { hinge.padding(.trailing, 1) }
+        } else {
+            content
+        }
+    }
+
+    private var label: some View {
+        let shape = RoundedRectangle(cornerRadius: 1.5)
+        return shape.fill(LinearGradient(colors: [palette.cardTop, palette.cardBottom], startPoint: .top, endPoint: .bottom))
+            .background(shape.fill(palette.background))
+            .overlay(shape.strokeBorder(Color.black.opacity(0.5), lineWidth: 1))
+            .overlay(shape.inset(by: -1).stroke(Color.white.opacity(0.07), lineWidth: 1))
+    }
+
+    /// The plastic over the label: a shine along the top and a faint one at the bottom.
+    private var shine: some View {
+        LinearGradient(stops: [.init(color: .white.opacity(0.11), location: 0), .init(color: .clear, location: 0.22),
+                               .init(color: .clear, location: 0.82), .init(color: .white.opacity(0.05), location: 1)],
+                       startPoint: .top, endPoint: .bottom)
+            .clipShape(RoundedRectangle(cornerRadius: 1.5))
+    }
+
+    private var plastic: some View {
+        let shape = RoundedRectangle(cornerRadius: 3)
+        return shape.fill(Color(hex: 0x09090A))
+            .overlay(shape.fill(LinearGradient(stops: [.init(color: .white.opacity(0.34), location: 0), .init(color: .white.opacity(0.10), location: 0.02),
+                                                      .init(color: .white.opacity(0.03), location: 0.05), .init(color: .clear, location: 0.5),
+                                                      .init(color: .white.opacity(0.04), location: 0.95), .init(color: .white.opacity(0.20), location: 1)],
+                                               startPoint: .top, endPoint: .bottom)))
+            .overlay(shape.strokeBorder(Color.white.opacity(0.20), lineWidth: 1))
+            .shadow(color: .black.opacity(0.8), radius: 3, y: 3)
+    }
+
+    /// The hinge at each end: darker moulded plastic, finely ridged, with a pin in the middle.
+    private var hinge: some View {
+        Canvas { ctx, size in
+            let rect = CGRect(origin: .zero, size: size)
+            ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .linearGradient(
+                Gradient(colors: [Color(hex: 0x161618), Color(hex: 0x2C2C30), Color(hex: 0x1C1C1F), Color(hex: 0x0F0F10)]),
+                startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0)))
+            var y: CGFloat = 0
+            while y < size.height {
+                ctx.fill(Path(CGRect(x: 0, y: y, width: size.width, height: 1)), with: .color(.white.opacity(0.07)))
+                y += 3
+            }
+            let pin = CGRect(x: size.width / 2 - 0.8, y: size.height / 2 - 5, width: 1.6, height: 10)
+            ctx.fill(Path(ellipseIn: pin), with: .color(.white.opacity(0.45)))
+            ctx.stroke(Path(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 2), with: .color(.white.opacity(0.08)), lineWidth: 1)
+        }
+        .frame(width: 6)
+        .padding(.vertical, 2)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}

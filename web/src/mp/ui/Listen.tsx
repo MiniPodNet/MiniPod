@@ -1,7 +1,7 @@
 // The home screen: speech-bubble cards that play one after another. Mirrors iOS ListenView.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowUp, Ban, CircleCheck, Plus, EyeOff, Flag, Globe, Link2, Lock, Search, Share, SlidersHorizontal, Clapperboard, Sparkles, User, Users,
+  ArrowUp, Ban, ChevronDown, CircleCheck, Clock, Plus, EyeOff, Flag, Globe, Hash, Link2, Search, Share, Clapperboard, Sparkles, User,
 } from 'lucide-react'
 import { isDefault, LANGUAGES, MORE_LANGUAGES, NEWS_DAYS, NO_FILTERS, RANGES, SORTS, TOPICS, topicsLabel, type Filters } from '../core/filters'
 import { feedPlayer } from '../core/player'
@@ -15,12 +15,13 @@ import { FEEDS, type Feed } from '../state/source'
 import { Card, LoadingCard, type Audience } from './Card'
 import { replyToClip, useFriendActions } from './Chats'
 import { expand, useClipActions } from './clipActions'
-import { Circle, cx, Menu, Pill, Spinner, type MenuItem } from './kit'
+import { Circle, cx, Menu, Spinner, type MenuItem } from './kit'
 import { Thread } from './Replies'
 import { confirmBlock, copyLink, report, shareClip } from './share'
 import { canMakeVideo, shareClipVideo } from './clipVideo'
 
-const HEADER = 52, FILTERS = 60
+// Like iPhone: one row (search, the feed's name with its menu, the plus), and a row for the "new" button only when it shows.
+const HEADER = 58, PILLS = 42
 
 export function Listen() {
   const { clips, currentId, status, hasMore, caughtUp, newCount, filters, feeds } = useFeed()
@@ -47,7 +48,7 @@ export function Listen() {
     const box = scroller.current, card = document.getElementById(`clip-${id}`)
     if (!box || !card) return
     useApp.setState({ barHidden: false })
-    const top = card.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - (HEADER + FILTERS + 8)
+    const top = card.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - (HEADER + 8)
     box.scrollTo({ top: Math.max(0, top), behavior: smooth ? 'smooth' : 'auto' })
   }, [])
   const firstSettle = useRef(true)
@@ -99,7 +100,7 @@ export function Listen() {
           if (pullStart.current !== null && (scroller.current?.scrollTop ?? 1) <= 0) setPull(Math.max(0, Math.min(90, (e.touches[0].clientY - pullStart.current) * 0.4)))
         }}
         onTouchEnd={() => { touched(); if (pull > 55) refresh(); setPull(0); pullStart.current = null }}
-        style={{ paddingTop: `calc(${HEADER + FILTERS + 8}px + var(--safe-t))` }}
+        style={{ paddingTop: `calc(${HEADER + (newCount > 0 ? PILLS : 0) + 8}px + var(--safe-t))`, transition: 'padding-top .2s' }}
       >
         <div className="col" style={{ paddingBottom: visible.length ? '58vh' : 130 }}>
           {pull > 8 && <div className="dim" style={{ display: 'grid', placeItems: 'center', height: pull, opacity: pull / 60 }}><Spinner /></div>}
@@ -107,7 +108,12 @@ export function Listen() {
             : !visible.length ? <Empty any={clips.length > 0} filters={filters} failed={status === 'failed'} feeds={feeds} />
               : <>
                 {caughtUp && <CaughtUp picks={onlyPicks} />}
-                {visible.map(c => <FeedCard key={c.id} clip={c} current={c.id === currentId} isHeard={(caughtUp || c.id !== currentId) && heard.has(c)} onMore={onMore} onPlay={tap} />)}
+                {visible.map((c, i) => <div key={c.id}>
+                  {/* Like iPhone: "Up next" and how many are left, under the clip that's playing. */}
+                  {i > 0 && visible[i - 1].id === currentId && <UpNext count={visible.length - i} more={hasMore} />}
+                  <FeedCard clip={c} current={c.id === currentId} isHeard={(caughtUp || c.id !== currentId) && heard.has(c)} onMore={onMore} onPlay={tap}
+                    stacked={c.id === currentId ? 0 : 1} />
+                </div>)}
                 {status === 'more' ? <div className="dim" style={{ display: 'grid', placeItems: 'center', padding: 18 }}><Spinner /></div>
                   : !hasMore && (
                     <div className="center" style={{ padding: '28px 32px' }}>
@@ -124,20 +130,20 @@ export function Listen() {
         <div className="col" style={{ position: 'relative' }}>
           <div className="topbar" style={{ opacity: barHidden ? 0 : 1, transition: 'opacity .2s' }}>
             <div className="side"><Circle icon={Search} label="Search" onClick={() => useApp.setState({ search: true })} /></div>
+            <FeedTab open={menu !== null} onClick={() => { setMore(null); useApp.setState({ barHidden: false }); setMenu(menu ? null : 'feed') }} />
             <div className="side">
               <button type="button" className="plusbtn press" aria-label="New clip" onClick={() => (signedIn() ? useApp.setState({ newClip: true }) : openSheet({ type: 'signIn' }))}><Plus size={24} strokeWidth={2.4} /></button>
             </div>
           </div>
-          <FilterRow menu={menu} setMenu={m => { setMore(null); useApp.setState({ barHidden: false }); setMenu(m) }} />
-          {newCount > 0 && <button type="button" className="newpill press" onClick={() => { lastTouch.current = 0; showNew() }}><ArrowUp size={15} strokeWidth={2.6} /> {newCount} new</button>}
+          {newCount > 0 && <button type="button" className="newpill press" style={{ bottom: -(PILLS - 4) }} onClick={() => { lastTouch.current = 0; showNew() }}><ArrowUp size={15} strokeWidth={2.6} /> {newCount} new</button>}
         </div>
       </header>
 
       {(menu || more) && <div className="veil" onClick={() => { setMenu(null); setMore(null) }} />}
       {menu && (
-        <div className="col" style={{ position: 'absolute', left: 0, right: 0, top: `calc(${HEADER + FILTERS}px + var(--safe-t))`, bottom: 0, zIndex: 21, pointerEvents: 'none' }}>
+        <div className="col" style={{ position: 'absolute', left: 0, right: 0, top: `calc(${HEADER}px + var(--safe-t))`, bottom: 0, zIndex: 21, pointerEvents: 'none' }}>
           <div style={{ pointerEvents: 'auto' }}>
-            {menu === 'feed' && <FeedMenu close={() => setMenu(null)} />}
+            {menu === 'feed' && <FeedMenu close={() => setMenu(null)} open={setMenu} />}
             {menu === 'topics' && <TopicsMenu />}
             {menu === 'time' && <TimeMenu />}
           </div>
@@ -150,22 +156,30 @@ export function Listen() {
   function refresh() { void loadFeed() }
 }
 
-interface FeedCardProps { clip: Clip; current: boolean; isHeard: boolean; onMore: (c: Clip) => void; onPlay: (id: string) => void }
+interface FeedCardProps { clip: Clip; current: boolean; isHeard: boolean; onMore: (c: Clip) => void; onPlay: (id: string) => void; stacked?: number }
 const FeedCard = memo(function FeedCard(p: FeedCardProps) { return p.clip.friends === undefined ? <PublicCard {...p} /> : <FriendCard {...p} /> })
 
 /** A clip for Friends: answered in your private chat, and never reposted or shared. */
-function FriendCard({ clip, current, isHeard, onPlay }: FeedCardProps) {
+function FriendCard({ clip, current, isHeard, onPlay, stacked }: FeedCardProps) {
   const mine = useAuth(s => s.pubkey) === clip.pubkey
   const actions = useFriendActions(clip.id)
   const audience = useMemo<Audience>(() => ({ kind: 'friends', count: clip.friends ?? 0 }), [clip.friends])
   return <Card clip={clip} current={current} isHeard={isHeard} actions={actions} showFollow={false} audience={audience} onAudience={mine ? () => openSheet({ type: 'friends' }) : undefined}
-    onReply={mine ? undefined : () => replyToClip(clip.id)} onPlay={() => onPlay(clip.id)} onExpand={() => expand(clip)} />
+    onReply={mine ? undefined : () => replyToClip(clip.id)} onPlay={() => onPlay(clip.id)} onExpand={() => expand(clip)} stacked={stacked} />
 }
 
-function PublicCard({ clip, current, isHeard, onMore, onPlay }: FeedCardProps) {
+function PublicCard({ clip, current, isHeard, onMore, onPlay, stacked }: FeedCardProps) {
   const actions = useClipActions(clip, onMore)
   const open = useFeed(s => s.thread === clip.id)
-  return <Card clip={clip} current={current} isHeard={isHeard} actions={actions} onPlay={() => onPlay(clip.id)} onExpand={() => expand(clip)} footer={open ? <Thread clip={clip} /> : undefined} />
+  return <Card clip={clip} current={current} isHeard={isHeard} actions={actions} onPlay={() => onPlay(clip.id)} onExpand={() => expand(clip)} footer={open ? <Thread clip={clip} /> : undefined} stacked={stacked} />
+}
+
+function UpNext({ count, more }: { count: number; more: boolean }) {
+  return (
+    <div className="row upnext" role="heading" aria-level={2} aria-label={`Up next, ${count}${more ? ' or more' : ''}`}>
+      <span className="label">UP NEXT</span><span className="n num">{count}{more ? '+' : ''}</span><span className="line" />
+    </div>
+  )
 }
 
 function CaughtUp({ picks }: { picks: boolean }) {
@@ -197,27 +211,30 @@ function Empty({ any, filters, failed, feeds }: { any: boolean; filters: Filters
 
 // MARK: Pills and menus
 
-function FilterRow({ menu, setMenu }: { menu: string | null; setMenu: (m: 'feed' | 'topics' | 'time' | null) => void }) {
+/** The feed's name in the middle of the top row, like iPhone: its menu holds the feeds, Topics and Time. */
+function FeedTab({ open, onClick }: { open: boolean; onClick: () => void }) {
   const { feeds, filters, sort } = useFeed()
   const names = FEEDS.filter(f => feeds.includes(f.id)).map(f => f.title)
   const time = filters.range === 'any' ? SORTS.find(s => s.id === sort)!.label : RANGES.find(r => r.id === filters.range)!.short
-  const topics = topicsLabel(filters)
-  const t = (m: 'feed' | 'topics' | 'time') => setMenu(menu === m ? null : m)
   return (
-    <div className="filters">
-      <Pill label={names.length > 1 ? `${names[0]} +${names.length - 1}` : names[0]} title={`Feeds: ${names.join(', ')}`} on={menu === 'feed'} onClick={() => t('feed')} />
-      <Pill label={topics} title={`Topics and language: ${topics}`} on={menu === 'topics' || topics !== 'Topics'} onClick={() => t('topics')} />
-      <Pill label={time} title={`Time: ${time}`} on={menu === 'time' || sort !== 'newest' || filters.range !== 'any'} onClick={() => t('time')} />
-    </div>
+    <button type="button" className="feedtab press" aria-expanded={open} onClick={onClick}
+      aria-label={`Feeds: ${names.join(', ')}. Topics: ${filters.topics.length || filters.languages.length ? topicsLabel(filters) : 'All'}. Time: ${time}`}>
+      <span className="row" style={{ gap: 6 }}>
+        <span className="one">{names.length > 1 ? `${names.length} feeds` : names[0] ?? 'MiniPicks'}</span>
+        <ChevronDown size={14} strokeWidth={3} style={{ transform: open ? 'rotate(180deg)' : undefined, transition: 'transform .2s' }} />
+      </span>
+      <span className="bar" />
+    </button>
   )
 }
 
-function FeedMenu({ close }: { close: () => void }) {
-  const { feeds, replies } = useFeed()
+function FeedMenu({ close, open }: { close: () => void; open: (m: 'topics' | 'time') => void }) {
+  const { feeds, replies, filters, sort } = useFeed()
+  const time = filters.range === 'any' ? SORTS.find(s => s.id === sort)!.label : RANGES.find(r => r.id === filters.range)!.short
+  const topics = isDefault({ ...NO_FILTERS, topics: filters.topics, subs: filters.subs, languages: filters.languages }) ? 'All' : topicsLabel(filters)
   useAuth(s => s.pubkey)
   const icons = { miniPicks: Sparkles, following: User, global: Globe }
   const ask = (f: Feed) => { if (f === 'following' && !signedIn()) { close(); openSheet({ type: 'signIn' }); return true } return false }
-  const soon = (what: string) => () => toast(`${what} coming soon`)
   const items: (MenuItem | null)[] = [
     ...FEEDS.map(({ id, title }): MenuItem => ({
       id, label: title, icon: icons[id], mix: feeds.includes(id),
@@ -230,13 +247,14 @@ function FeedMenu({ close }: { close: () => void }) {
         chooseFeeds(FEEDS.map(f => f.id).filter(f => next.includes(f)))
       },
     })),
-    { id: 'private', label: 'Private', icon: Lock, soon: true, run: soon('Private voice notes are') },
-    { id: 'groups', label: 'Groups', icon: Users, soon: true, run: soon('Groups are') },
-    { id: 'custom', label: 'Custom', icon: SlidersHorizontal, soon: true, run: soon('Custom is') },
+    null,
+    // Topics and Time live here, as on iPhone (the same menus, one tap further in).
+    { id: 'topics', label: `Topics: ${topics}`, icon: Hash, run: () => open('topics') },
+    { id: 'time', label: `Time: ${time}`, icon: Clock, run: () => open('time') },
     null,
     { id: 'replies', label: 'Include replies', toggle: replies, run: () => setReplies(!replies) },
   ]
-  return <Menu label="Feeds" items={items} style={{ left: 16, width: 270 }} />
+  return <Menu label="Feeds" items={items} note="Tap a feed to switch to it. Tap ⊕ to mix it in." style={{ left: '50%', transform: 'translateX(-50%)', width: 270 }} />
 }
 
 function TopicsMenu() {
@@ -298,13 +316,8 @@ function TopicsMenu() {
 
 function TimeMenu() {
   const { sort, filters } = useFeed()
-  // Under its own pill, wherever that is on this screen.
-  const [left] = useState(() => {
-    const row = document.querySelector('.mp .filters'), pill = row?.lastElementChild
-    return row && pill ? Math.max(16, pill.getBoundingClientRect().left - row.getBoundingClientRect().left) : 16
-  })
   return (
-    <div className="menu glass" style={{ left: `min(${left}px, calc(100% - 246px))`, width: 230 }} role="menu" aria-label="Time">
+    <div className="menu glass" style={{ left: '50%', transform: 'translateX(-50%)', width: 230 }} role="menu" aria-label="Time">
       <div className="cap in">Sort</div>
       {SORTS.map(s => <TimeItem key={s.id} label={s.label} on={sort === s.id} run={() => setSort(s.id)} />)}
       <hr />

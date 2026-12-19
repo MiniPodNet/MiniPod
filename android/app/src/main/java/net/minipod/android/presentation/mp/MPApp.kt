@@ -1059,8 +1059,9 @@ private fun MPListenTab(
                                     audience = post.audience, onAudience = if (post.isFriendsOnly && post.pubkey == pubkey) onFriends else null,
                                     position = "%02d/%02d".format(order + 1, visible.size),
                                     replies = if (isCurrent && post.commentsCount > 0) replies(post) else null,
+                                    onShelf = true,
                                     // As in the design: the playing card a little wider than the up-next cards.
-                                    modifier = Modifier.padding(horizontal = if (isCurrent) 10.dp else 12.dp).padding(bottom = if (isCurrent) 14.dp else 8.dp)
+                                    modifier = Modifier.padding(horizontal = if (isCurrent) 10.dp else 12.dp).padding(bottom = if (isCurrent) 14.dp else 6.dp)
                                 )
                             }
                         }

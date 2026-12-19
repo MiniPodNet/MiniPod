@@ -22,7 +22,7 @@ const PUBLIC: Audience = { kind: 'public' }
 
 export const Card = memo(function Card({
   clip, current, isHeard, actions, player = feedPlayer, onPlay, onExpand, showFollow = true, footer,
-  onReply, position, playerKey, audience = PUBLIC, onAudience, silent = false, quietName,
+  onReply, position, playerKey, audience = PUBLIC, onAudience, silent = false, quietName, stacked = 0,
 }: {
   clip: Clip; current: boolean; isHeard: boolean; actions: Action[]; player?: Player
   onPlay: () => void; onExpand: () => void; showFollow?: boolean; footer?: ReactNode
@@ -37,6 +37,8 @@ export const Card = memo(function Card({
   silent?: boolean
   /** A name to show instead of the profile's (private notes show "You"). */
   quietName?: string
+  /** On Home: drawn as a cassette case seen from the spine, stacked like on a shelf. */
+  stacked?: number
 }) {
   const person = usePerson(clip.pubkey, { name: clip.name, avatar: clip.avatar })
   const name = quietName ?? person.name
@@ -45,7 +47,7 @@ export const Card = memo(function Card({
   const canFollow = showFollow && !!me && me !== clip.pubkey && clip.pubkey !== MINIPICKS_OWNER
   const openProfile = () => openPerson(clip.pubkey, person.name, person.avatar)
   const key = playerKey ?? clip.id
-  if (!current) return <RestingCard clip={clip} name={name} avatar={person.avatar} isHeard={isHeard} silent={silent} actions={actions} onPlay={onPlay} onProfile={openProfile} footer={footer} />
+  if (!current) return <RestingCard clip={clip} name={name} avatar={person.avatar} isHeard={isHeard} silent={silent} actions={actions} onPlay={onPlay} onProfile={openProfile} footer={footer} stacked={stacked} />
   return (
     <div className="cassettecard" id={`clip-${clip.id}`}>
       <Header clip={clip} name={name} avatar={person.avatar} canFollow={canFollow} following={follows} onProfile={openProfile}
@@ -62,7 +64,7 @@ export const Card = memo(function Card({
     </div>
   )
 }, (a, b) => a.clip === b.clip && a.current === b.current && a.isHeard === b.isHeard && a.footer === b.footer && a.actions === b.actions
-  && a.showFollow === b.showFollow && a.position === b.position && a.silent === b.silent && a.audience === b.audience && a.quietName === b.quietName)
+  && a.showFollow === b.showFollow && a.position === b.position && a.silent === b.silent && a.audience === b.audience && a.quietName === b.quietName && a.stacked === b.stacked)
 
 /** Who, when, Follow and who can listen on the right, then the title and one line of description. */
 function Header({ clip, name, avatar, canFollow, following, onProfile, onFollow, audience, onAudience, onExpand }: {
@@ -178,12 +180,13 @@ function Face({ clip }: { clip: Clip }) {
   return <Avatar name={name} src={avatar} size={20} round />
 }
 
-function RestingCard({ clip, name, avatar, isHeard, silent, actions, onPlay, onProfile, footer }: {
-  clip: Clip; name: string; avatar?: string; isHeard: boolean; silent: boolean; actions: Action[]; onPlay: () => void; onProfile: () => void; footer?: ReactNode
+function RestingCard({ clip, name, avatar, isHeard, silent, actions, onPlay, onProfile, footer, stacked = 0 }: {
+  clip: Clip; name: string; avatar?: string; isHeard: boolean; silent: boolean; actions: Action[]; onPlay: () => void; onProfile: () => void; footer?: ReactNode; stacked?: number
 }) {
   const title = titleOf(clip)
   return (
-    <div className={cx('rest', isHeard && 'heard')} id={`clip-${clip.id}`}>
+    <div className={cx('rest', isHeard && 'heard', stacked > 0 && 'spinecase')} id={`clip-${clip.id}`}>
+      <Label on={stacked > 0}>
       <div className="row" style={{ gap: 10 }}>
         <button type="button" className="press" aria-label={`${name}'s profile`} onClick={onProfile}><Avatar name={name} src={avatar} size={36} round ring /></button>
         <button type="button" className="grow stack" style={{ gap: 3 }} onClick={onPlay}>
@@ -196,15 +199,19 @@ function RestingCard({ clip, name, avatar, isHeard, silent, actions, onPlay, onP
             {silent ? <span className="tag"><VolumeX size={11} />NO AUDIO</span> : isHeard && <span className="tag"><Check size={11} />HEARD</span>}
           </span>
         </button>
-        <MiniDots seed={seedOf(clip.id)} columns={14} />
+        <MiniDots seed={seedOf(clip.id)} columns={stacked ? 9 : 14} />
         {clip.duration > 0 && <span className="readout">{clock(clip.duration)}</span>}
         <button type="button" className="smallplay press" aria-label={`Play ${title}`} onClick={onPlay}><PlayGlyph /></button>
       </div>
-      <div style={{ paddingLeft: 40, paddingTop: 2 }}><Actions items={actions} quiet /></div>
+      {/* On a cassette case the row spans the label, as on the playing cassette. */}
+      <div className={stacked ? 'caseacts' : undefined} style={stacked ? undefined : { paddingLeft: 40, paddingTop: 2 }}><Actions items={actions} quiet={!stacked} /></div>
       {footer}
+      </Label>
     </div>
   )
 }
+/** The printed label inside a cassette case: the same card, colours and all, behind clear plastic. */
+const Label = ({ on, children }: { on: boolean; children: ReactNode }) => on ? <div className="spinelabel">{children}</div> : <>{children}</>
 const PlayGlyph = () => <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12.5-7.5z" fill="currentColor" /></svg>
 
 export function LoadingCard({ seed }: { seed: number }) {

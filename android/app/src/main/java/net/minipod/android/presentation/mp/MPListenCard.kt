@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -91,12 +92,14 @@ fun MPListenCard(
     /** Which clip the player must hold for this card to show progress (private notes use their file). */
     playerKey: String = post.id,
     audience: MPAudience = MPAudience.Public,
-    onAudience: (() -> Unit)? = null
+    onAudience: (() -> Unit)? = null,
+    /** Home: a clip that isn't playing is a cassette case seen from the spine, stacked like on a shelf. */
+    onShelf: Boolean = false
 ) {
     if (isCurrent) {
         PlayingCard(post, player, isFollowing, showFollow, actions, onPlay, onSeek, onProfile, onFollow, modifier, footer, isSilent, onReply, position, replies, playerKey, audience, onAudience)
     } else {
-        RestingCard(post, isHeard, isSilent, actions, onPlay, onProfile, modifier, footer)
+        RestingCard(post, isHeard, isSilent, actions, onPlay, onProfile, modifier, footer, onShelf)
     }
 }
 
@@ -305,7 +308,8 @@ private fun RepliesRow(post: AudioPost, actions: List<MPAction>, replies: MPRepl
 @Composable
 private fun RestingCard(
     post: AudioPost, isHeard: Boolean, isSilent: Boolean, actions: List<MPAction>,
-    onPlay: () -> Unit, onProfile: () -> Unit, modifier: Modifier, footer: (@Composable () -> Unit)?
+    onPlay: () -> Unit, onProfile: () -> Unit, modifier: Modifier, footer: (@Composable () -> Unit)?,
+    onShelf: Boolean = false
 ) {
     val palette = LocalMPPalette.current
     val title = post.title.ifBlank { "Voice note" }
@@ -313,8 +317,9 @@ private fun RestingCard(
         modifier.fillMaxWidth()
             // Heard clips step back a little, but stay readable.
             .graphicsLayer { alpha = if (isHeard) 0.62f else 1f; compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha }
-            .mpCard()
-            .padding(start = 13.dp, end = 9.dp, top = 11.dp, bottom = 2.dp)
+            .then(if (onShelf) Modifier.mpCassetteCase() else Modifier.mpCard())
+            .then(if (onShelf) Modifier.padding(start = 10.dp, end = 7.dp, top = 9.dp, bottom = 1.dp)
+                  else Modifier.padding(start = 13.dp, end = 9.dp, top = 11.dp, bottom = 2.dp))
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             MPAvatar(
@@ -335,11 +340,13 @@ private fun RestingCard(
                     else if (isHeard) Tag(Icons.Outlined.Check, "HEARD")
                 }
             }
-            MPMiniDots(mpSeed(post.id), columns = 14)
+            MPMiniDots(mpSeed(post.id), columns = if (onShelf) 9 else 14)
             if (post.duration > 0) Text(mpClock(post.duration), style = MPFont.readout, color = palette.icon, maxLines = 1)
             MPPlayButton(isPlaying = false, isCurrent = false, size = 32.dp, onClick = onPlay)
         }
-        Box(Modifier.padding(start = 40.dp, top = 2.dp)) { MPActionRow(actions, quiet = true, compactHeight = true) }
+        // On a cassette case the row spans the label, as on the playing cassette.
+        if (onShelf) Box(Modifier.padding(horizontal = 2.dp)) { MPActionRow(actions, quiet = false, compactHeight = true) }
+        else Box(Modifier.padding(start = 40.dp, top = 2.dp)) { MPActionRow(actions, quiet = true, compactHeight = true) }
         footer?.let { Box(Modifier.padding(top = 2.dp)) { it() } }
     }
 }
@@ -351,4 +358,49 @@ private fun Tag(icon: ImageVector, text: String) {
         Icon(icon, null, tint = palette.secondaryText, modifier = Modifier.size(11.dp))
         Text(text, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, letterSpacing = 1.sp, color = palette.secondaryText, maxLines = 1)
     }
+}
+
+/**
+ * Home's up-next clips: a cassette case seen from the spine, stacked like on a shelf. Clear plastic
+ * around the card, which sits inside as the printed label in its own colours, with everything it
+ * always has. Hinge caps with a pin at each end, a shine along the top. Only a few dp taller.
+ */
+@Composable
+private fun Modifier.mpCassetteCase(): Modifier {
+    val palette = LocalMPPalette.current
+    val cardTop = palette.cardTop; val cardBottom = palette.cardBottom; val ground = palette.background
+    return this
+        // The plastic box, with its hinge caps drawn over it at each end.
+        .drawWithContent {
+            val r = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx())
+            drawRoundRect(Color.Black.copy(alpha = 0.8f), topLeft = androidx.compose.ui.geometry.Offset(0f, 3.dp.toPx()), size = size, cornerRadius = r)
+            drawRoundRect(Color(0xFF09090A), cornerRadius = r)
+            drawRoundRect(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.34f), 0.02f to Color.White.copy(alpha = 0.10f),
+                0.05f to Color.White.copy(alpha = 0.03f), 0.5f to Color.Transparent, 0.95f to Color.White.copy(alpha = 0.04f), 1f to Color.White.copy(alpha = 0.20f)), cornerRadius = r)
+            drawRoundRect(Color.White.copy(alpha = 0.20f), cornerRadius = r, style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
+            drawContent()
+            val w = 6.dp.toPx(); val inset = 1.dp.toPx(); val top = 2.dp.toPx(); val h = size.height - 2 * top
+            for (x in listOf(inset, size.width - inset - w)) {
+                val cr = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx())
+                drawRoundRect(Brush.horizontalGradient(listOf(Color(0xFF161618), Color(0xFF2C2C30), Color(0xFF1C1C1F), Color(0xFF0F0F10)), startX = x, endX = x + w),
+                    topLeft = androidx.compose.ui.geometry.Offset(x, top), size = androidx.compose.ui.geometry.Size(w, h), cornerRadius = cr)
+                var y = top
+                while (y < top + h) { drawRect(Color.White.copy(alpha = 0.07f), androidx.compose.ui.geometry.Offset(x, y), androidx.compose.ui.geometry.Size(w, 1.dp.toPx())); y += 3.dp.toPx() }
+                drawRoundRect(Color.White.copy(alpha = 0.45f), topLeft = androidx.compose.ui.geometry.Offset(x + w / 2 - 0.8.dp.toPx(), size.height / 2 - 5.dp.toPx()),
+                    size = androidx.compose.ui.geometry.Size(1.6.dp.toPx(), 10.dp.toPx()), cornerRadius = androidx.compose.ui.geometry.CornerRadius(0.8.dp.toPx()))
+                drawRoundRect(Color.White.copy(alpha = 0.08f), topLeft = androidx.compose.ui.geometry.Offset(x, top), size = androidx.compose.ui.geometry.Size(w, h),
+                    cornerRadius = cr, style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
+            }
+        }
+        .padding(horizontal = 8.dp, vertical = 3.dp)
+        // The card inside as the label, in its own colours, and the shine of the plastic over it.
+        .drawWithContent {
+            val r = androidx.compose.ui.geometry.CornerRadius(1.5.dp.toPx())
+            drawRoundRect(ground, cornerRadius = r)
+            drawRoundRect(Brush.verticalGradient(listOf(cardTop, cardBottom)), cornerRadius = r)
+            drawRoundRect(Color.Black.copy(alpha = 0.5f), cornerRadius = r, style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
+            drawContent()
+            drawRoundRect(Brush.verticalGradient(0f to Color.White.copy(alpha = 0.11f), 0.22f to Color.Transparent,
+                0.82f to Color.Transparent, 1f to Color.White.copy(alpha = 0.05f)), cornerRadius = r)
+        }
 }

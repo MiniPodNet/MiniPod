@@ -253,7 +253,7 @@ export interface MenuItem {
   id: string; label: string; icon?: LucideIcon; check?: boolean; soon?: boolean; toggle?: boolean; mix?: boolean; onMix?: () => void; bad?: boolean; run: () => void
 }
 
-export function Menu({ items, style, label }: { items: (MenuItem | null)[]; style?: CSSProperties; label: string }) {
+export function Menu({ items, style, label, note }: { items: (MenuItem | null)[]; style?: CSSProperties; label: string; note?: string }) {
   return (
     <div className="menu glass" style={style} role="menu" aria-label={label}>
       {items.map((m, i) => m === null ? <hr key={i} /> : (
@@ -273,6 +273,7 @@ export function Menu({ items, style, label }: { items: (MenuItem | null)[]; styl
           )}
         </div>
       ))}
+      {note && <div className="meta" style={{ padding: '8px 16px 10px', fontSize: 12.5 }}>{note}</div>}
     </div>
   )
 }

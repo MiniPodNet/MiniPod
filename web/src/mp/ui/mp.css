@@ -76,7 +76,7 @@
 
 /* Top bar */
 .mp .top { position: absolute; inset: 0 0 auto; z-index: 10; background: var(--bg); padding-top: var(--safe-t); transition: transform .32s cubic-bezier(.3,.8,.3,1); }
-.mp .topbar { position: relative; height: 52px; padding: 0 16px; display: flex; align-items: center; justify-content: space-between; }
+.mp .topbar { position: relative; height: 58px; padding: 0 16px; display: flex; align-items: center; justify-content: space-between; }
 .mp .topbar > .side { display: flex; gap: 8px; min-width: 42px; }
 .mp .mark { display: grid; place-items: center; background: #000; line-height: 0; overflow: hidden; }
 .mp .mark svg { width: 100%; height: 100%; }
@@ -425,3 +425,43 @@
 .mp .videobar { position: fixed; left: 0; right: 0; margin: 0 auto; width: fit-content; max-width: calc(100% - 24px); bottom: calc(104px + var(--safe-b)); z-index: 60; display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-radius: 999px; background: var(--bg); font-size: 14px; font-weight: 600; white-space: nowrap; }
 .mp .videobar progress { width: 70px; accent-color: var(--signal); }
 .mp .videobar button { color: var(--signal); font-weight: 600; }
+
+.mp .topbar .feedtab { position: absolute; left: 50%; top: 8px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 55%; font-size: 17px; font-weight: 600; color: var(--hi); }
+.mp .topbar .feedtab .bar { width: 80px; height: 3.5px; border-radius: 2px; background: var(--signal); box-shadow: 0 0 8px color-mix(in srgb, var(--signal) 60%, transparent); }
+
+/* "Up next" under the playing clip, as on iPhone. */
+.mp .upnext { gap: 8px; padding: 4px 18px 10px 24px; }
+.mp .upnext .label { font-size: 12.5px; font-weight: 600; letter-spacing: 1.6px; color: var(--text); }
+.mp .upnext .n { font-size: 11px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--dim); padding: 2px 7px; border-radius: 10px; background: color-mix(in srgb, var(--glass-on) 60%, transparent); }
+.mp .upnext .line { flex: 1; height: 1px; background: linear-gradient(to right, var(--rim), transparent); }
+
+/* On Home, every clip but the playing one: a cassette case seen from the spine, stacked like on a
+   shelf. Clear plastic around the card, which sits inside as the printed label, in its own colours,
+   with everything it always has. Only a few pixels taller than the plain card. */
+.mp .rest.spinecase { position: relative; z-index: 0; margin: 0 12px 6px; padding: 3px 8px; border-radius: 3px;
+  background:
+    linear-gradient(180deg, rgba(255,255,255,.34) 0, rgba(255,255,255,.10) 1.5px, rgba(255,255,255,.03) 4px, rgba(255,255,255,0) 50%, rgba(255,255,255,.04) calc(100% - 4px), rgba(255,255,255,.20) 100%),
+    #09090a;
+  border: 1px solid rgba(255,255,255,.20);
+  box-shadow: 0 3px 6px rgba(0,0,0,.8), 0 1px 0 rgba(0,0,0,.9), inset 0 0 0 1px rgba(0,0,0,.6); }
+/* The hinge caps at each end: darker moulded plastic with a pin in the middle. */
+.mp .rest.spinecase::before, .mp .rest.spinecase::after { content: ''; position: absolute; top: 2px; bottom: 2px; width: 6px; border-radius: 2px;
+  background:
+    radial-gradient(ellipse 1.6px 5px at 50% 50%, rgba(255,255,255,.45), rgba(255,255,255,0) 100%),
+    repeating-linear-gradient(180deg, rgba(255,255,255,.07) 0 1px, rgba(0,0,0,0) 1px 3px),
+    linear-gradient(90deg, #161618, #2c2c30 45%, #1c1c1f 60%, #0f0f10);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.08), 0 0 0 1px rgba(0,0,0,.6); }
+.mp .rest.spinecase::before { left: 1px; }
+.mp .rest.spinecase::after { right: 1px; }
+.mp .rest.spinecase .spinelabel { position: relative; padding: 9px 7px 1px 10px; border-radius: 1.5px;
+  background:
+    repeating-linear-gradient(180deg, rgba(255,255,255,.018) 0 1px, rgba(0,0,0,0) 1px 3px),
+    linear-gradient(var(--card-top), var(--card-bottom));
+  box-shadow: inset 0 0 0 1px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.07), 0 0 6px rgba(0,0,0,.5); }
+/* The plastic over the label: a shine along the top; taps go through it. */
+.mp .rest.spinecase .spinelabel::after { content: ''; position: absolute; inset: 0; pointer-events: none; border-radius: inherit;
+  background:
+    linear-gradient(180deg, rgba(255,255,255,.11), rgba(255,255,255,0) 22%, rgba(255,255,255,0) 82%, rgba(255,255,255,.05)); }
+
+.mp .rest.spinecase .caseacts { padding: 0 2px; }
+.mp .rest.spinecase .caseacts .act { min-height: 36px; }
