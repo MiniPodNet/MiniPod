@@ -51,6 +51,7 @@ const APPLE_APP_LINKS = JSON.stringify({
 // here too, or links keep opening the browser for people who installed from Play.
 const ANDROID_CERTIFICATES = [
   'BE:A1:D7:23:B7:CC:F0:00:34:49:7E:4A:50:44:93:CE:62:C2:51:6E:54:05:5C:EC:2A:8A:51:07:86:B2:17:7A', // upload key
+  'F8:BF:69:82:2C:12:81:C3:67:B5:53:B2:8D:84:40:89:E5:CE:20:3A:ED:22:4E:0D:C2:D2:28:6D:A0:13:1C:04', // Google Play app signing key
   ...(process.env.ANDROID_PLAY_CERTIFICATE ? [process.env.ANDROID_PLAY_CERTIFICATE] : []),
 ]
 const ANDROID_APP_LINKS = JSON.stringify([{
