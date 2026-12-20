@@ -43,7 +43,7 @@ const DEFAULT_RELAYS = [
 // Lets iPhones open these links in MiniPod (Apple team + bundle id).
 const APPLE_APP_LINKS = JSON.stringify({
   applinks: {
-    details: [{ appIDs: ['9AU6893FRB.net.minipod.ios'], components: [{ '/': '/clip/*' }, { '/': '/u/*' }] }],
+    details: [{ appIDs: ['9AU6893FRB.net.minipod.ios'], components: [{ '/': '/clip/*' }, { '/': '/u/*' }, { '/': '/i/*' }] }],
   },
 })
 // Lets Android phones do the same: the certificates MiniPod is signed with. Google Play signs the
@@ -396,7 +396,8 @@ function decodeNpub(text) {
   }
 }
 
-async function resolveInviteMeta(npub) {
+// path: 'u' (profile invite) or 'i' (an invite with a voice note or a group; the rest is after #, never sent here)
+async function resolveInviteMeta(npub, path = 'u') {
   const pubkey = decodeNpub(npub)
   if (!pubkey) return null
   const event = await fetchFirstEvent(DEFAULT_RELAYS, { kinds: [0], authors: [pubkey], limit: 1 }, RELAY_QUERY_TIMEOUT_MS)
@@ -404,14 +405,14 @@ async function resolveInviteMeta(npub) {
   try { profile = JSON.parse(event.content) ?? {} } catch { /* no profile: the invite still works */ }
   const name = [profile.display_name, profile.name].find((n) => typeof n === 'string' && n.trim())?.trim().slice(0, 40)
   const title = name ? `${name} invited you to MiniPod` : 'You’re invited to MiniPod'
-  const description = 'Talk with your voice. Free, no email, no phone number.'
+  const description = path === 'i' ? 'Tap to open their invite. Free, no email, no phone number.' : 'Talk with your voice. Free, no email, no phone number.'
   const picture = typeof profile.picture === 'string' && profile.picture.startsWith('https://')
     ? profile.picture
     : `${SITE_ORIGIN}/pwa-512x512.png`
   const metaBlock = [
     `<meta property="og:site_name" content="MiniPod" />`,
     `<meta property="og:type" content="website" />`,
-    `<meta property="og:url" content="${SITE_ORIGIN}/u/${escapeHtml(npub)}" />`,
+    `<meta property="og:url" content="${SITE_ORIGIN}/${path}/${escapeHtml(npub)}" />`,
     `<meta property="og:title" content="${escapeHtml(title)}" />`,
     `<meta property="og:description" content="${escapeHtml(description)}" />`,
     `<meta property="og:image" content="${escapeHtml(picture)}" />`,
@@ -475,14 +476,14 @@ function sendHtml(res, html) {
   res.end(html)
 }
 
-// kind: 'clip' or 'u' (an invite)
+// kind: 'clip', 'u' or 'i' (invites)
 async function servePreviewPage(res, kind, identifier) {
   const baseHtml = await loadIndexHtml()
   if (!identifier || identifier.length > 512) {
     sendHtml(res, baseHtml)
     return
   }
-  const meta = await cachedMeta(`${kind}/${identifier}`, () => (kind === 'u' ? resolveInviteMeta(identifier) : resolveClipMeta(identifier)))
+  const meta = await cachedMeta(`${kind}/${identifier}`, () => (kind === 'u' || kind === 'i' ? resolveInviteMeta(identifier, kind) : resolveClipMeta(identifier)))
   if (!meta) {
     // Unresolvable (bad id, relay timeout): plain SPA still handles it client-side.
     sendHtml(res, baseHtml)
@@ -542,7 +543,7 @@ const server = createServer(async (req, res) => {
         .end(pathname.endsWith('.json') ? ANDROID_APP_LINKS : APPLE_APP_LINKS)
       return
     }
-    const preview = pathname.match(/^\/(clip|u)\/(.*?)\/*$/)
+    const preview = pathname.match(/^\/(clip|u|i)\/(.*?)\/*$/)
     if (preview) {
       await servePreviewPage(res, preview[1], preview[2])
       return

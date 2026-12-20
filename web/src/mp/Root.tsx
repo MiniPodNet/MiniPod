@@ -10,6 +10,7 @@ import './ui/mp.css'
 const MiniPodApp = lazy(() => import('./ui/App').then(m => ({ default: m.MiniPodApp })))
 const ClipPage = lazy(() => import('./ui/ClipPage').then(m => ({ default: m.ClipPage })))
 const InvitePage = lazy(() => import('./ui/InvitePage').then(m => ({ default: m.InvitePage })))
+const LinkInvitePage = lazy(() => import('./ui/LinkInvite').then(m => ({ default: m.LinkInvitePage })))
 const LegalPage = lazy(() => import('./ui/LegalPage').then(m => ({ default: m.LegalPage })))
 
 const OPENED = 'mp.opened'
@@ -18,7 +19,7 @@ const signedIn = () => load<unknown[]>('nostr_logins', []).length > 0
 /** Opened the web app before, in this version or an earlier one. */
 const knownVisitor = () => load(OPENED, false) || signedIn() || load<unknown[]>('minipod.minipicks.listened.ids.v1', []).length > 0
 
-type Page = { kind: 'landing' | 'app' } | { kind: 'clip' | 'invite'; id: string } | { kind: 'legal'; page: 'terms' | 'privacy' | 'community' }
+type Page = { kind: 'landing' | 'app' } | { kind: 'clip' | 'invite' | 'link'; id: string } | { kind: 'legal'; page: 'terms' | 'privacy' | 'community' }
 function pageFor(path: string): Page {
   const clean = path.replace(/\/+$/, '') || '/'
   if (clean.startsWith('/clip/')) { try { return { kind: 'clip', id: decodeURIComponent(clean.slice(6)) } } catch { return { kind: 'clip', id: '' } } }
@@ -27,7 +28,9 @@ function pageFor(path: string): Page {
   // An invite (/u/npub…): someone signed in here goes straight to a chat with that person (App.tsx
   // reads the address). Anyone else first sees who invited them.
   if (clean.startsWith('/u/') && !installed() && !signedIn()) { try { return { kind: 'invite', id: decodeURIComponent(clean.slice(3)) } } catch { return { kind: 'invite', id: '' } } }
-  if (clean === '/app' || clean.startsWith('/u/') || installed() || knownVisitor()) return { kind: 'app' }
+  // An invite link with a note or a group (/i/npub…#…): the same, but the whole address matters.
+  if (clean.startsWith('/i/') && !installed() && !signedIn()) return { kind: 'link', id: location.href }
+  if (clean === '/app' || clean.startsWith('/u/') || clean.startsWith('/i/') || installed() || knownVisitor()) return { kind: 'app' }
   return { kind: 'landing' }
 }
 
@@ -76,6 +79,7 @@ export function Root() {
         history.pushState({}, '', '/app')
         setPage({ kind: 'app' })
       }} />
+        : page.kind === 'link' ? <LinkInvitePage link={page.id} onOpen={() => setPage({ kind: 'app' })} />
         : page.kind === 'invite' ? <InvitePage identifier={page.id} onOpen={() => setPage({ kind: 'app' })} />
         : page.kind === 'clip' ? <ClipPage identifier={page.id} /> : page.kind === 'legal' ? <LegalPage page={page.page} /> : <MiniPodApp />}
     </Suspense></Safe>

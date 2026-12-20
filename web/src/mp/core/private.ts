@@ -37,6 +37,9 @@ export const ABOUT_CLIP_TAG = 'minipod-about-clip'
 export const SHARED_FROM_TAG = 'minipod-shared-from'
 /** On the group notice that earlier notes were shared: how many. */
 export const SHARED_NOTES_TAG = 'minipod-shared-notes'
+/** An answer to an invite link (docs/invites.md): the invite's id, and for a group, which group. */
+export const INVITE_TAG = 'minipod-invite'
+export const JOIN_TAG = 'minipod-join'
 export const REACTION_KIND = 7
 export const DEFAULT_INBOX = ['wss://auth.nostr1.com', 'wss://relay.damus.io', 'wss://nos.lol']
 const OLD_DEFAULT_INBOX = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.0xchat.com']
@@ -76,6 +79,11 @@ export interface Message {
   sharedNotes?: number
   /** Came, or went, by Marmot rather than NIP-17. */
   via?: 'marmot'
+  /** Answers an invite link: its id (16 hex). With `join`, it asks to join that group. */
+  invite?: string
+  join?: string
+  /** The voice note an invite link carried: kept only here, never sent, so it can't be hearted. */
+  fromInvite?: boolean
 }
 
 /** What hearts and zaps are counted under: the same for the sender and every friend. */
@@ -98,9 +106,13 @@ function clipIdOf(r: Rumor): string | undefined {
 
 export function parse(r: Rumor): Message | null {
   const participants = [...new Set([...values(r.tags, 'p'), r.pubkey])]
+  // Only between two people: an invite answer goes to the one who made the link.
+  const invite = participants.length === 2 && /^[0-9a-f]{16}$/.test(value(r.tags, INVITE_TAG) ?? '') ? value(r.tags, INVITE_TAG) : undefined
+  const join = invite && /^[0-9a-f-]{36}$/.test(value(r.tags, JOIN_TAG) ?? '') ? value(r.tags, JOIN_TAG) : undefined
   const common = {
     id: r.id, sender: r.pubkey, participants, createdAt: r.created_at,
     subject: value(r.tags, 'subject'), replyTo: r.tags.find(t => t[0] === 'e')?.[1], groupId: value(r.tags, GROUP_TAG),
+    ...(invite ? { invite } : {}), ...(join ? { join } : {}),
   }
   if (r.kind === CHAT_KIND) {
     if (value(r.tags, ZAP_TAG) !== undefined) return null
@@ -411,7 +423,7 @@ async function encryptAndUpload(audio: Blob, duration: number, mine: string): Pr
  * one to the user's own. Checks everyone can receive before uploading anything.
  */
 export async function sendVoiceNote(audio: Blob, duration: number, recipients: string[],
-  opts: { subject?: string; groupId?: string; replyTo?: string; aboutClip?: string } = {}): Promise<Message> {
+  opts: { subject?: string; groupId?: string; replyTo?: string; aboutClip?: string; invite?: string } = {}): Promise<Message> {
   const mine = me()
   const others = [...new Set(recipients)].filter(p => p !== mine)
   if (!others.length) throw new SendError('Choose someone to send the note to.')
@@ -428,6 +440,7 @@ export async function sendVoiceNote(audio: Blob, duration: number, recipients: s
     ...(opts.groupId ? [[GROUP_TAG, opts.groupId]] : []),
     ...(opts.replyTo ? [['e', opts.replyTo, '']] : []),
     ...(opts.aboutClip ? [[ABOUT_CLIP_TAG, opts.aboutClip]] : []),
+    ...(opts.invite && others.length === 1 ? [[INVITE_TAG, opts.invite]] : []),
   ]
   const rumor = makeRumor(mine, FILE_KIND, tags, file.url)
   const results = await Promise.all([...others, mine].map(async person => {
@@ -527,6 +540,13 @@ export async function shareEarlierNotes(notes: Message[], newPeople: string[], m
 }
 
 const aboutClip = (m: Message) => (m.clipId ? [[ABOUT_CLIP_TAG, m.clipId]] : [])
+
+/** Asks the person who made an invite link to add you to their group. */
+export async function sendJoinRequest(inviter: string, invite: string, group: string): Promise<Message> {
+  const rumor = makeRumor(me(), CHAT_KIND, [['p', inviter], [INVITE_TAG, invite], [JOIN_TAG, group]], '')
+  if (!(await sendInRoom(rumor, [inviter]))) throw new SendError("The request didn't reach them. Try again.")
+  return parse(rumor)!
+}
 
 /** Sends a small note to everyone in the room, and a copy to the user's own inbox. */
 async function sendInRoom(rumor: Rumor, others: string[]): Promise<boolean> {

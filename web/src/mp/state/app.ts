@@ -25,6 +25,7 @@ export type Sheet =
   | { type: 'pickPeople'; group: boolean; addTo?: string }
   | { type: 'groupInfo'; id: string }
   | { type: 'chatRequests' }
+  | { type: 'linkInvite'; link: string }
   | { type: 'friends' }
   | { type: 'addFriends' }
   | { type: 'askConsent'; onYes: () => void }

@@ -3,7 +3,8 @@
 // and who you accepted. Nothing here is published.
 import { toast } from './app'
 import { create } from 'zustand'
-import { fetchMessages, GROUP_FULL, loadVoiceNote, MAX_PARTICIPANTS, reactionKey, roomKey, sendReaction, sendToFriends, sendVoiceNote, sendZapNote, shareEarlierNotes, type ChatZap, type FriendsClip, type Inbox, type Message } from '../core/private'
+import { fetchMessages, GROUP_FULL, loadVoiceNote, MAX_PARTICIPANTS, reactionKey, roomKey, sendJoinRequest, sendReaction, sendToFriends, sendVoiceNote, sendZapNote, shareEarlierNotes, type ChatZap, type FriendsClip, type Inbox, type Message } from '../core/private'
+import { inviteFile, moveGroupInvites, ownInvite, type Invite } from '../core/invite'
 import { sidePlayer } from '../core/player'
 import { GROUP_PREFIX, marmot, wipeMarmot } from '../core/marmot'
 import { getWallet, payWithWallet, plainInvoice } from '../core/zap'
@@ -54,10 +55,14 @@ interface Chats {
   marmotInfo: Record<string, { name: string; members: string[] }>
   /** Your own hearts in Marmot chats, by note id: the heart's id, to take it back. */
   marmotHearts: Record<string, string>
+  /** Requests to join your groups (from your invite links) you said "Not now" to or answered. */
+  doneJoins: Set<string>
+  /** Groups you asked to join from someone's link: name and who, until they add you. */
+  asked: Record<string, { name: string; from: string; at: number }>
 }
 
 export const useChats = create<Chats>(() => ({
-  owner: '', messages: [], loading: false, loaded: false, failed: false, heard: new Set(), accepted: new Set(), localGroups: {}, acceptedGroups: new Set(), leftGroups: new Set(), mutedGroups: new Set(), open: null, sending: false, replyTo: null, waitingNote: null, hearts: {}, zaps: {}, marmotInfo: {}, marmotHearts: {},
+  owner: '', messages: [], loading: false, loaded: false, failed: false, heard: new Set(), accepted: new Set(), localGroups: {}, acceptedGroups: new Set(), leftGroups: new Set(), mutedGroups: new Set(), open: null, sending: false, replyTo: null, waitingNote: null, hearts: {}, zaps: {}, marmotInfo: {}, marmotHearts: {}, doneJoins: new Set(), asked: {},
 }))
 
 const keyFor = (pk: string) => `mp2.chats.${pk}`
@@ -88,6 +93,7 @@ export function forgetMessages(pk: string) {
   if (load<Saved | null>(keyFor(pk), null)?.messages.length) try { localStorage.removeItem(keyFor(pk)) } catch { /* private */ }
 }
 interface Saved { heard: string[]; accepted: string[]; groups: Record<string, LocalGroup>; acceptedGroups?: string[]; leftGroups?: string[]; mutedGroups?: string[]; messages: Message[]; hearts?: Record<string, string[]>; zaps?: Record<string, ChatZap>
+  doneJoins?: string[]; asked?: Chats['asked']
   /** When the inbox was last read: the next check asks from there. Never taken from a note, whose date the sender writes. */
   checkedAt?: number }
 
@@ -100,7 +106,7 @@ function persist() {
     // Only what's needed to show the list straight away; the voice notes themselves stay encrypted on the server.
     // Marmot notes are kept by Marmot itself (in this browser's database), so they aren't saved twice.
     messages: s.messages.filter(m => m.via !== 'marmot').slice(0, 300), hearts: s.hearts, zaps: s.zaps,
-    checkedAt: lastFetch || undefined,
+    checkedAt: lastFetch || undefined, doneJoins: [...s.doneJoins].slice(-500), asked: s.asked,
   } satisfies Saved)
 }
 
@@ -116,6 +122,7 @@ function configure(pk: string) {
   useChats.setState({
     owner: pk, messages: saved?.messages ?? [], heard: new Set(saved?.heard ?? []), accepted: new Set(saved?.accepted ?? []),
     localGroups: saved?.groups ?? {}, acceptedGroups: new Set(saved?.acceptedGroups ?? []), leftGroups: new Set(saved?.leftGroups ?? []), mutedGroups: new Set(saved?.mutedGroups ?? []), open: null, replyTo: null, waitingNote: null, sending: (sendsUnderWay.get(pk) ?? 0) > 0, loaded: false, failed: false, loading: false, hearts: saved?.hearts ?? {}, zaps: saved?.zaps ?? {}, marmotInfo: {}, marmotHearts: {},
+    doneJoins: new Set(saved?.doneJoins ?? []), asked: saved?.asked ?? {},
   })
   lastFetch = saved?.checkedAt ?? 0
 }
@@ -163,7 +170,31 @@ function add(pk: string, found: Inbox) {
   const zaps = { ...useChats.getState().zaps }
   for (const z of found.zaps) zaps[z.id] = z
   useChats.setState({ messages, hearts, zaps })
+  answeredInvites(pk, found.messages)
 }
+
+/** Someone answered a link you made: they're no longer a stranger, and the note from the link joins
+ *  your chat with them, so it reads as it happened. Only links still working count (7 days). */
+function answeredInvites(pk: string, found: Message[]) {
+  const s = useChats.getState()
+  const accepted = new Set(s.accepted)
+  const extra: Message[] = []
+  for (const m of found) {
+    if (!m.invite || m.join || m.sender === pk || accepted.has(m.sender)) continue
+    const mine = ownInvite(pk, m.invite)
+    if (!mine || mine.group) continue
+    accepted.add(m.sender)
+    if (mine.note) extra.push(inviteNote(mine.id, pk, m.sender, mine.note, mine.createdAt))
+  }
+  if (accepted.size === s.accepted.size) return
+  const known = new Set(s.messages.map(m => m.id))
+  useChats.setState({ accepted, messages: [...s.messages, ...extra.filter(m => !known.has(m.id))].sort((a, b) => b.createdAt - a.createdAt), heard: new Set([...s.heard, ...extra.map(m => m.id)]) })
+  persist()
+}
+
+/** The note an invite link carried, as a note in the chat between its maker and the person. */
+const inviteNote = (id: string, from: string, to: string, note: NonNullable<Invite['note']>, at: number): Message =>
+  ({ id: `link-${id}-${to.slice(0, 8)}`, sender: from, participants: [from, to], createdAt: at, file: inviteFile(note), fromInvite: true })
 
 // MARK: Marmot
 
@@ -231,7 +262,7 @@ const groupKey = (m: Message) => m.groupId ?? 'room:' + roomKey(m)
 export function conversations(s: Chats): Conversation[] {
   const by = new Map<string, Message[]>()
   for (const m of s.messages) {
-    if (isGroupMsg(m) || isFriendsClip(m, s) || !m.participants.includes(s.owner)) continue
+    if (isGroupMsg(m) || isFriendsClip(m, s) || m.join || !m.participants.includes(s.owner)) continue
     const peer = m.participants.find(p => p !== s.owner)
     if (!peer) continue
     by.set(peer, [...(by.get(peer) ?? []), m])
@@ -320,6 +351,8 @@ export function groups(s: Chats): Group[] {
 
 /** Someone you don't follow added you, and you haven't joined, written or made it yourself. */
 export function isGroupInvite(g: Group, s: Chats, follows: Set<string>) {
+  // You asked to join it from their link.
+  if (Object.values(s.asked).some(a => g.members.includes(a.from) && (g.messages[0]?.createdAt ?? 0) >= a.at)) return false
   return !s.acceptedGroups.has(g.id) && !s.localGroups[g.id] && !g.messages.some(m => m.sender === s.owner) && !follows.has(g.creator)
 }
 
@@ -470,6 +503,52 @@ export async function shareEarlier(groupId: string, people: string[], last?: num
   return notice.sharedNotes ?? 0
 }
 
+// MARK: Invite links (docs/invites.md)
+
+/** Someone's link opened here: they count as someone you chose, and their note waits in your chat. */
+export function openInvite(inv: Invite) {
+  // Right after signing up, the chats may not have loaded this account yet.
+  configure(me())
+  const s = useChats.getState()
+  if (!s.owner || inv.from === s.owner) return
+  const accepted = new Set([...s.accepted, inv.from])
+  const note = inv.note && !inv.group ? inviteNote(inv.id, inv.from, s.owner, inv.note, now()) : undefined
+  const messages = note && !s.messages.some(m => m.id === note.id) ? [note, ...s.messages] : s.messages
+  useChats.setState({ accepted, messages })
+  want([inv.from])
+  persist()
+}
+
+/** Asks the link's maker to add you to their group. */
+export async function askToJoin(inv: Invite) {
+  if (!inv.group) return
+  const owner = useChats.getState().owner
+  const m = await sendJoinRequest(inv.from, inv.id, inv.group.id)
+  const s = useChats.getState()
+  if (s.owner !== owner) return
+  useChats.setState({ messages: [m, ...s.messages], asked: { ...s.asked, [inv.group.id]: { name: inv.group.name, from: inv.from, at: now() } } })
+  persist()
+}
+
+/** People asking to join one of your groups by a link you made, newest first. */
+export function joinRequests(s: Chats): { m: Message; group: Group }[] {
+  const gs = groups(s)
+  const seen = new Set<string>()
+  return s.messages.filter(m => m.join && m.invite && m.sender !== s.owner && !s.doneJoins.has(m.id) && !blocked.has(m.sender))
+    .flatMap(m => {
+      const mine = ownInvite(s.owner, m.invite!)
+      const group = mine && mine.ref === m.join ? gs.find(g => g.id === mine.group) : undefined
+      if (!group || group.members.includes(m.sender) || seen.has(m.sender + group.id)) return []
+      seen.add(m.sender + group.id)
+      return [{ m, group }]
+    })
+}
+export function doneWithJoin(id: string) {
+  const s = useChats.getState()
+  useChats.setState({ doneJoins: new Set([...s.doneJoins, id]) })
+  persist()
+}
+
 export function createGroup(name: string, members: string[]): string {
   const id = crypto.randomUUID().toLowerCase()
   const s = useChats.getState()
@@ -490,7 +569,7 @@ const sendsChanged = (owner: string, by: number) => {
 export async function sendToOpen(audio: Blob, duration: number) {
   const s = useChats.getState()
   if (!s.open) return
-  let recipients: string[], opts: { subject?: string; groupId?: string; replyTo?: string; aboutClip?: string } = {}
+  let recipients: string[], opts: { subject?: string; groupId?: string; replyTo?: string; aboutClip?: string; invite?: string } = {}
   if (s.open.kind === 'person') recipients = [s.open.id]
   else {
     const g = groups(s).find(x => x.id === s.open!.id)
@@ -502,6 +581,9 @@ export async function sendToOpen(audio: Blob, duration: number) {
   }
   const answers = s.replyTo
   if (answers) opts = { ...opts, replyTo: answers.id, aboutClip: answers.clipId }
+  // The first answer to someone's link says which link, so their app knows who you are.
+  const link = s.open.kind === 'person' ? s.messages.find(m => m.fromInvite && m.sender === s.open!.id) : undefined
+  if (link && !s.messages.some(m => m.sender === s.owner && m.participants.includes(link.sender))) opts = { ...opts, invite: link.id.split('-')[1] }
   if (recipients.length + 1 > MAX_PARTICIPANTS) throw new Error(GROUP_FULL)
   // Everything below waits (relays, uploads, Marmot), and someone may switch accounts meanwhile:
   // a result is only kept while the account that sent it is still the one in use.
@@ -520,6 +602,7 @@ export async function sendToOpen(audio: Blob, duration: number) {
       if (!here()) throw new AccountChanged()
       const now1 = useChats.getState()
       const { [group.id]: _, ...rest } = now1.localGroups
+      moveGroupInvites(owner, group.id, GROUP_PREFIX + marmotGroup)
       useChats.setState({ localGroups: rest, marmotInfo: { ...now1.marmotInfo, [GROUP_PREFIX + marmotGroup]: { name: group.name, members: [...recipients, s.owner] } }, open: now1.open?.id === group.id ? { kind: 'group', id: GROUP_PREFIX + marmotGroup } : now1.open })
     }
     if (!here()) throw new AccountChanged()

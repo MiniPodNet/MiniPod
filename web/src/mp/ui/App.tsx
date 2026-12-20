@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react'
 import { Bell, House, MessagesSquare, Settings as Gear, Sparkles, User, X } from 'lucide-react'
 import { feedPlayer } from '../core/player'
 import { pubkeyFrom } from '../core/nostr'
+import { keepPendingInvite, parseInvite, peekPendingInvite, takePendingLink } from '../core/invite'
 import { openChat, startChats, useChats, useChatsUnheard } from '../state/chats'
 import { AskPage } from './Ask'
 import { ChatsPage } from './Chats'
@@ -34,6 +35,13 @@ let pendingPerson: string | null = (() => {
   try { return pubkeyFrom(decodeURIComponent(m[1])) } catch { return null }
 })()
 
+// An invite link with a note or a group (/i/npub…#…). It waits in this browser until there's an
+// account, then opens. The address bar loses the private part straight away.
+if (location.pathname.startsWith('/i/')) {
+  if (parseInvite(location.href)) keepPendingInvite(location.href)
+  history.replaceState({}, '', '/app')
+}
+
 /** A shared clip link (/app?clip=nevent…): it plays at the top of Home. */
 const pendingClip: string | null = (() => {
   const q = new URLSearchParams(location.search).get('clip')
@@ -45,6 +53,7 @@ const pendingClip: string | null = (() => {
   } catch { return /^[0-9a-f]{64}$/i.test(q) ? q.toLowerCase() : null }
 })()
 
+let askedForInvite = false
 let begun = false
 function begin() {
   if (begun) return
@@ -69,6 +78,19 @@ export function MiniPodApp() {
 
   // After signing out there's no profile to show.
   useEffect(() => { if (!pubkey && tab === 'profile') useApp.getState().setTab('listen') }, [pubkey, tab])
+  // An invite link with a note or a group: make an account first, then it opens.
+  // (It waits for the sign-in sheet to close, which happens just after the account is made.)
+  const signingIn = useApp(s => s.sheets.some(x => x.type === 'signIn'))
+  useEffect(() => {
+    const inv = peekPendingInvite()
+    if (!inv || signingIn) return
+    // Asked once: someone who closes it can look around first, and the invite still waits.
+    if (!pubkey) { if (!askedForInvite) { askedForInvite = true; openSheet({ type: 'signIn', invitedBy: inv.from }) } return }
+    const link = takePendingLink()
+    if (!link) return
+    useApp.getState().setTab('chats')
+    openSheet({ type: 'linkInvite', link })
+  }, [pubkey, signingIn])
   // An invite link: sign in first, then open the chat with that person.
   useEffect(() => {
     if (!pendingPerson) return

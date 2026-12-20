@@ -8,7 +8,7 @@ const FALLBACKS = ['https://blossom.band', 'https://cdn.satellite.earth', 'https
 
 /** Servers that take encrypted private notes (most refuse files they can't recognise as audio). Run by
  *  different people: some internet providers block single servers. Tested 9 Dec 2026. */
-const PRIVATE_SERVERS = ['https://blossom.ditto.pub', 'https://nostr.download', 'https://blossom.data.haus', 'https://blossom.yakihonne.com']
+export const PRIVATE_SERVERS = ['https://blossom.ditto.pub', 'https://nostr.download', 'https://blossom.data.haus', 'https://blossom.yakihonne.com']
 
 export async function sha256(data: ArrayBuffer): Promise<string> {
   return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', data)))
