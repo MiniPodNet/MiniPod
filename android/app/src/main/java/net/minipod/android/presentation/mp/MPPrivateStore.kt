@@ -100,6 +100,15 @@ class PrivateChatStore(
     private var lastRefresh = 0L
     private val now get() = System.currentTimeMillis() / 1000L
     private val prefs = context.getSharedPreferences("minipod.private", Context.MODE_PRIVATE)
+    val invites = net.minipod.android.core.InviteBook(context, gson)
+    /** Requests to join your groups (from links you made) you said "Not now" to or answered. */
+    var doneJoins by mutableStateOf<Set<String>>(emptySet()); private set
+    /** Groups you asked to join from someone's link, by the link's group reference. */
+    data class Asked(val name: String, val from: String, val at: Long)
+    var asked by mutableStateOf<Map<String, Asked>>(emptyMap()); private set
+    /** Voice notes from invite links, kept only on this phone (the inbox never has them). */
+    data class LinkNote(val id: String, val from: String, val to: String, val at: Long, val note: net.minipod.android.core.InviteLink.Note)
+    private var linkNotes = emptyList<LinkNote>()
 
     fun configure(pubkey: String) {
         if (pubkey == myPubkey) return
@@ -112,7 +121,7 @@ class PrivateChatStore(
     // ── Chats ──
 
     fun conversations(blocked: Set<String>): List<Conversation> =
-        messages.filter { !isFriendsClip(it) && it.participants.size == 2 && it.groupId == null && myPubkey in it.participants }
+        messages.filter { it.join == null && !isFriendsClip(it) && it.participants.size == 2 && it.groupId == null && myPubkey in it.participants }
             .groupBy { m -> m.participants.firstOrNull { it != myPubkey } ?: "" }
             .filter { (peer, _) -> peer.isNotEmpty() && peer !in blocked }
             .map { (peer, list) -> Conversation(peer, list.sortedByDescending { it.createdAt }) }
@@ -237,7 +246,9 @@ class PrivateChatStore(
 
     /** Someone you don't follow added you, and you haven't joined, written or made it yourself. */
     fun isGroupInvite(g: Group, follows: Set<String>) =
-        g.id !in acceptedGroups && localGroups[g.id] == null && g.messages.none { it.sender == myPubkey } && g.creator !in follows
+        g.id !in acceptedGroups && localGroups[g.id] == null && g.messages.none { it.sender == myPubkey } && g.creator !in follows &&
+            // You asked to join it from their link.
+            asked.values.none { it.from in g.members && g.lastActivity >= it.at }
 
     fun groups(follows: Set<String>, blocked: Set<String>) = allGroups(blocked).filter { !isGroupInvite(it, follows) }
     fun groupInvites(follows: Set<String>, blocked: Set<String>) =
@@ -458,6 +469,116 @@ class PrivateChatStore(
         }
         hearts = newHearts
         chatZaps = chatZaps + rumors.mapNotNull { Nip17.parseZap(it) }.associateBy { it.id }
+        answeredInvites(rumors.mapNotNull { Nip17.parse(it) })
+    }
+
+    // ── Invite links (docs/invites.md) ──
+
+    private fun linkMessage(n: LinkNote) = Nip17.Message(n.id, n.from, setOf(n.from, n.to), n.at, null,
+        net.minipod.android.core.InviteLink.file(n.note), null, null, Nip17.Transport.NIP17, fromInvite = true)
+
+    private fun keep(n: LinkNote) {
+        if (linkNotes.any { it.id == n.id }) return
+        linkNotes = linkNotes + n
+        messages = (messages + linkMessage(n)).sortedByDescending { it.createdAt }
+    }
+
+    /** Someone answered a link you made: they're no longer a stranger, and the note from the link
+     *  joins your chat with them. Only links still working count (7 days). */
+    private fun answeredInvites(found: List<Nip17.Message>) {
+        var changed = false
+        for (m in found) {
+            if (m.join != null || m.sender == myPubkey || m.sender in accepted) continue
+            val mine = m.invite?.let { invites.working(myPubkey, it) } ?: continue
+            if (mine.group != null) continue
+            accepted = accepted + m.sender
+            mine.note?.let { keep(LinkNote("link-${mine.id}-${m.sender.take(8)}", myPubkey, m.sender, mine.createdAt, it)) }
+            changed = true
+        }
+        if (changed) persist()
+    }
+
+    /** Someone's link opened here: they count as someone you chose, and their note waits in your chat. */
+    fun openInvite(link: net.minipod.android.core.InviteLink) {
+        if (myPubkey.isEmpty() || link.from == myPubkey) return
+        accepted = accepted + link.from
+        val note = link.note
+        if (note != null && link.group == null) {
+            val n = LinkNote("link-${link.id}-${myPubkey.take(8)}", link.from, myPubkey, now, note)
+            keep(n)
+            heard = heard - n.id
+        }
+        persist()
+        marmotScope.launch { loadProfiles(listOf(link.from)) }
+    }
+
+    /** The id of the link to name in the first note back to someone whose link brought you here. */
+    fun inviteToAnswer(peer: String): String? {
+        val link = messages.firstOrNull { it.fromInvite && it.sender == peer } ?: return null
+        if (messages.any { it.sender == myPubkey && peer in it.participants && !it.fromInvite }) return null
+        return link.id.split("-").getOrNull(1)
+    }
+
+    /** Asks the link's maker to add you to their group. */
+    suspend fun askToJoin(link: net.minipod.android.core.InviteLink, signer: PrivateSigner) {
+        val group = link.group ?: return
+        val owner = myPubkey
+        val sent = service.sendJoinRequest(link.from, link.id, group.id, signer) ?: throw PrivateMessageService.SendError.UploadFailed
+        if (myPubkey != owner) return
+        messages = listOf(sent) + messages
+        asked = asked + (group.id to Asked(group.name, link.from, now))
+        persist()
+    }
+
+    data class JoinRequest(val message: Nip17.Message, val group: Group)
+
+    /** People asking to join one of your groups by a link you made, newest first. */
+    fun joinRequests(blocked: Set<String>): List<JoinRequest> {
+        val all = allGroups(blocked)
+        val seen = mutableSetOf<String>()
+        return messages.mapNotNull { m ->
+            val join = m.join ?: return@mapNotNull null
+            val id = m.invite ?: return@mapNotNull null
+            if (m.sender == myPubkey || m.id in doneJoins || m.sender in blocked) return@mapNotNull null
+            val mine = invites.working(myPubkey, id)?.takeIf { it.ref == join } ?: return@mapNotNull null
+            val group = all.firstOrNull { it.id == mine.group }?.takeIf { m.sender !in it.members } ?: return@mapNotNull null
+            if (!seen.add(m.sender + group.id)) return@mapNotNull null
+            JoinRequest(m, group)
+        }
+    }
+
+    fun doneWithJoin(id: String) { doneJoins = doneJoins + id; persist() }
+
+    /** Groups you asked to join and aren't in yet (for 7 days). */
+    fun waitingToJoin(blocked: Set<String>): List<Pair<String, Asked>> {
+        val all = allGroups(blocked)
+        return asked.filter { (_, a) -> now - a.at < net.minipod.android.core.InviteLink.DAYS * 86400L && all.none { a.from in it.members && it.lastActivity >= a.at } }
+            .toList().sortedByDescending { it.second.at }
+    }
+
+    /** The link's voice note, downloaded and unscrambled into a file to play. */
+    suspend fun linkAudio(link: net.minipod.android.core.InviteLink): File {
+        val note = link.note ?: throw Nip17.FileError("This link has no voice note")
+        val f = localFile("link-" + link.id)
+        if (f.exists()) return f
+        val data = service.loadVoiceNote(net.minipod.android.core.InviteLink.file(note))
+        f.parentFile?.mkdirs()
+        f.writeBytes(data)
+        return f
+    }
+
+    /** Makes a link: uploads the note (scrambled) if there is one, and remembers the link here. */
+    suspend fun makeInvite(note: Pair<File, Int>? = null, group: Group? = null, signer: PrivateSigner? = null): net.minipod.android.core.InviteLink {
+        val owner = myPubkey
+        val id = net.minipod.android.core.InviteLink.newId()
+        val ref = group?.let { net.minipod.android.core.InviteLink.Group(net.minipod.android.core.InviteLink.newGroupRef(), it.name.ifEmpty { "Group" }) }
+        val uploaded = note?.let { (file, seconds) ->
+            if (signer == null || signer.publicKeyHex != owner) throw PrivateMessageService.SendError.UploadFailed
+            service.uploadForInvite(file.readBytes(), seconds, signer)
+        }
+        val link = net.minipod.android.core.InviteLink(owner, id, ref, uploaded)
+        invites.add(net.minipod.android.core.InviteBook.Made(id, group?.id, ref?.id, now, note = uploaded), owner)
+        return link
     }
 
     suspend fun loadProfiles(pubkeys: List<String>) {
@@ -491,14 +612,16 @@ class PrivateChatStore(
     suspend fun sendVoiceNote(file: File, duration: Int, recipients: List<String>, subject: String? = null,
                               groupId: String? = null, replyTo: String? = null, aboutClip: String? = null, signer: PrivateSigner) {
         val peer = recipients.distinct().singleOrNull { it != myPubkey }
-        if (groupId == null && aboutClip == null && peer != null && recipients.distinct().size == 1 && goesByMarmot(peer)) {
+        val answering = if (groupId == null && peer != null && recipients.distinct().size == 1) inviteToAnswer(peer) else null
+        // The first answer to someone's link goes the usual way, so their app can tell which link it was.
+        if (groupId == null && aboutClip == null && peer != null && recipients.distinct().size == 1 && answering == null && goesByMarmot(peer)) {
             sendByMarmot(file, duration) { marmot.startDirect(peer) }
             return
         }
         val owner = myPubkey
         if (signer.publicKeyHex != owner) throw PrivateMessageService.SendError.UploadFailed
         val audio = file.readBytes()
-        val message = service.sendVoiceNote(audio, "audio/mp4", duration, recipients, subject, groupId, replyTo, aboutClip, signer)
+        val message = service.sendVoiceNote(audio, "audio/mp4", duration, recipients, subject, groupId, replyTo, aboutClip, signer, invite = answering)
         // Sent. Kept here only for the account that sent it; another account in use by now never gets it.
         if (myPubkey != owner) return
         // Our own note plays straight from the recording; no need to download it again.
@@ -509,6 +632,8 @@ class PrivateChatStore(
     }
 
     suspend fun toggleHeart(m: Nip17.Message, signer: PrivateSigner): Boolean {
+        // Kept only on this phone: there's nothing to heart.
+        if (m.fromInvite) return false
         if (signer.publicKeyHex != myPubkey) return false
         val owner = myPubkey
         val wasOn = hasHeart(m)
@@ -592,7 +717,8 @@ class PrivateChatStore(
         val onlyFollow: Boolean = false, val acceptedGroups: List<String> = emptyList(), val leftGroups: List<String> = emptyList(),
         val mutedGroups: List<String> = emptyList(), val localGroups: Map<String, LocalGroup> = emptyMap(),
         val mutedPeers: List<String> = emptyList(),
-        val marmotGroups: Map<String, String> = emptyMap()
+        val marmotGroups: Map<String, String> = emptyMap(),
+        val doneJoins: List<String> = emptyList(), val asked: Map<String, Asked> = emptyMap(), val linkNotes: List<LinkNote> = emptyList()
     )
 
     private fun load() {
@@ -603,6 +729,8 @@ class PrivateChatStore(
         localGroups = s.localGroups.orEmpty()
         mutedPeers = s.mutedPeers.orEmpty().toSet()
         marmotGroups = s.marmotGroups.orEmpty()
+        doneJoins = s.doneJoins.orEmpty().toSet(); asked = s.asked.orEmpty(); linkNotes = s.linkNotes.orEmpty()
+        messages = (messages.filter { !it.fromInvite } + linkNotes.map(::linkMessage)).sortedByDescending { it.createdAt }
     }
 
     /** Every account's chats and the decrypted notes, when everything on this phone is deleted. False
@@ -629,7 +757,8 @@ class PrivateChatStore(
     fun persist() {
         if (myPubkey.isEmpty()) return
         val s = Stored(accepted.toList(), saved.toList(), heard.toList().takeLast(2000), onlyFollowState,
-            acceptedGroups.toList(), leftGroups.toList(), mutedGroups.toList(), localGroups, mutedPeers.toList(), marmotGroups)
+            acceptedGroups.toList(), leftGroups.toList(), mutedGroups.toList(), localGroups, mutedPeers.toList(), marmotGroups,
+            doneJoins.toList().takeLast(500), asked, linkNotes.takeLast(200))
         prefs.edit().putString(storageKey, gson.toJson(s)).apply()
     }
 }

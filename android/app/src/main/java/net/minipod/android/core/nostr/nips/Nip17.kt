@@ -169,7 +169,12 @@ object Nip17 {
          *  It can't be proven, so it always shows as "shared by" the sender. */
         val sharedFrom: String? = null,
         /** A notice, not a note: [sender] shared this many earlier notes with the people just added. */
-        val sharedNotes: Int? = null
+        val sharedNotes: Int? = null,
+        /** Answers an invite link (docs/invites.md): its id. With [join], it asks to join that group. */
+        val invite: String? = null,
+        val join: String? = null,
+        /** The voice note an invite link carried: kept only on this phone, never sent, so it can't be hearted. */
+        val fromInvite: Boolean = false
     ) {
         /** Who is speaking in the note. */
         val speaker: String get() = sharedFrom ?: sender
@@ -183,6 +188,14 @@ object Nip17 {
 
     /** Reads a kind 14 or 15 rumor. Anything else, or a file without a key, is ignored. */
     fun parse(rumor: Rumor): Message? {
+        val m = parseNote(rumor) ?: return null
+        // Only between two people: an answer to a link goes to the one who made it.
+        val invite = rumor.value(net.minipod.android.core.InviteLink.INVITE_TAG)?.lowercase()
+            ?.takeIf { m.participants.size == 2 && it.length == 16 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } } ?: return m
+        return m.copy(invite = invite, join = rumor.value(net.minipod.android.core.InviteLink.JOIN_TAG)?.lowercase()?.takeIf { it.length == 36 })
+    }
+
+    private fun parseNote(rumor: Rumor): Message? {
         val participants = (rumor.values("p") + rumor.pubkey).toSet()
         val subject = rumor.value("subject")
         val replyTo = rumor.tags.firstOrNull { it.size > 1 && it[0] == "e" }?.get(1)

@@ -11,6 +11,8 @@ import net.minipod.android.core.nostr.nips.Nip19
 sealed interface AppLink {
     data class Clip(val id: String) : AppLink
     data class Person(val pubkey: String) : AppLink
+    /** minipod.net/i/…: an invite link with a voice note or a group (docs/invites.md). */
+    data class Invite(val link: String) : AppLink
 
     companion object {
         /** The link that opened the app (or arrived while it was open), waiting to be handled. */
@@ -18,6 +20,7 @@ sealed interface AppLink {
 
         fun parse(uri: Uri?): AppLink? {
             uri ?: return null
+            if (net.minipod.android.core.InviteLink.parse(uri) != null) return Invite(uri.toString())
             val host = uri.host?.lowercase() ?: return null
             val path = uri.pathSegments.filter { it.isNotEmpty() }
             val parts = when {
@@ -35,7 +38,22 @@ sealed interface AppLink {
         }
 
         /** The invite inside what the Play Store says about an install: "invite=npub1…" among other things. */
-        fun fromReferrer(text: String?): Person? =
+        fun fromReferrer(text: String?): AppLink? = text?.let { inviteFromReferrer(it) } ?: personFromReferrer(text)
+
+        /** "invite=https://minipod.net/i/…#…" (sent encoded once or twice). */
+        private fun inviteFromReferrer(text: String): Invite? {
+            var t = text
+            repeat(3) {
+                Regex("(?:^|&)invite=(https://(?:www\\.)?minipod\\.net/i/\\S+)").find(t)?.let { m ->
+                    val link = m.groupValues[1].substringBefore('&')
+                    if (net.minipod.android.core.InviteLink.parse(link) != null) return Invite(link)
+                }
+                t = runCatching { java.net.URLDecoder.decode(t, "UTF-8") }.getOrDefault(t)
+            }
+            return null
+        }
+
+        private fun personFromReferrer(text: String?): Person? =
             text?.let { Regex("(?:^|&|%26)invite(?:=|%3D)(npub1[0-9a-z]+)", RegexOption.IGNORE_CASE).find(it) }?.let { person(it.groupValues[1].lowercase()) }
 
         private fun person(npub: String): Person? = runCatching { Nip19.decode(npub) }.getOrNull()

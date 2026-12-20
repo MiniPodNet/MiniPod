@@ -246,6 +246,9 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
     var showRecord by remember { mutableStateOf(false) }
     /** The maker of a clip whose link brought someone signed out: they follow them on joining. */
     var linkAuthor by remember { mutableStateOf<AudioPost?>(null) }
+    /** An invite link that opened: its sheet. [actOnInvite]: they tapped Reply or Join before signing in. */
+    var linkInvite by remember { mutableStateOf<net.minipod.android.core.InviteLink?>(null) }
+    var actOnInvite by remember { mutableStateOf(false) }
     val privateArea = rememberMPPrivateArea(pubkey, signedIn)
     LaunchedEffect(pubkey) { listenMode = null }
     // Notifications: who is signed in, alerts that arrive while open, and tapped alerts.
@@ -259,7 +262,7 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
     val pushOpenPrivate by net.minipod.android.core.push.PushNotifications.openPrivate.collectAsState()
     feedVM.mayStartByItself = {
         tab == "listen" && listenMode == null && !showRecord && !(signedIn && net.minipod.android.core.push.PushNotifications.openPrivate.value) &&
-            net.minipod.android.core.nostr.AppLink.pending.value !is net.minipod.android.core.nostr.AppLink.Person
+            net.minipod.android.core.nostr.AppLink.pending.value.let { it !is net.minipod.android.core.nostr.AppLink.Person && it !is net.minipod.android.core.nostr.AppLink.Invite }
     }
     LaunchedEffect(pushOpenPrivate, signedIn) {
         if (pushOpenPrivate && signedIn) {
@@ -344,7 +347,7 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
         val action = afterSignIn
         afterSignIn = null
         // An invite link waits for sign-in; cancelling it forgets the link.
-        if (!keyManager.isLoggedIn.value) net.minipod.android.core.nostr.AppLink.pending.value = null
+        if (!keyManager.isLoggedIn.value) { net.minipod.android.core.nostr.AppLink.pending.value = null; actOnInvite = false }
         if (keyManager.isLoggedIn.value && action != null) signInScope.launch { delay(300); action() }
     }
     val shareLink: (AudioPost) -> String = { ClipLink.url(it.id, relayPool.activeRelayUrls, it.pubkey, it.nostrEvent?.kind) }
@@ -360,6 +363,17 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
         listenMode = "private"; tab = "chats"
     }
     fun openPerson(post: AudioPost) { person = MPPerson(post.pubkey, post.username, post.avatarUrl) }
+
+    /** Asks the link's maker to add you to their group; the group's row waits in Chats. */
+    suspend fun askToJoin(invite: net.minipod.android.core.InviteLink) {
+        val signer = privateArea.signer() ?: return
+        runCatching { privateStore.askToJoin(invite, signer) }
+            .onSuccess {
+                toasts.show("Asked to join. You'll hear the group once ${privateStore.firstName(invite.from)} adds you.", ToastType.Success)
+                privateArea.openPage(feedVM.audioPlayer); listenMode = "chats"; tab = "chats"
+            }
+            .onFailure { toasts.show("The request didn't reach them. Try again.", ToastType.Error) }
+    }
 
     /** Chats: groups and private chats in one list. */
     fun openChats() {
@@ -394,6 +408,24 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
                 // Nothing has been said yet, so nothing else asks for their name.
                 signInScope.launch { privateArea.store.loadProfiles(listOf(link.pubkey)) }
                 net.minipod.android.core.nostr.AppLink.pending.value = null
+            }
+            is net.minipod.android.core.nostr.AppLink.Invite -> {
+                val invite = net.minipod.android.core.InviteLink.parse(link.link)
+                if (invite == null) { net.minipod.android.core.nostr.AppLink.pending.value = null; toasts.show("This link is broken", ToastType.Error); return@LaunchedEffect }
+                if (feedVM.audioPlayer.isFeedPlayback) feedVM.audioPlayer.pause()
+                // Signed out: the invite first; its button makes a profile.
+                if (!signedIn) { if (!showSignIn) linkInvite = invite; return@LaunchedEffect }
+                delay(300)
+                privateStore.openInvite(invite)
+                val act = actOnInvite
+                actOnInvite = false
+                net.minipod.android.core.nostr.AppLink.pending.value = null
+                if (act && invite.from != pubkey) {
+                    // They already said what they wanted before making a profile.
+                    linkInvite = null
+                    if (invite.group != null) askToJoin(invite)
+                    else { privateArea.openChat(invite.from, feedVM.audioPlayer, autoplay = false); listenMode = "private"; tab = "chats" }
+                } else linkInvite = invite
             }
             is net.minipod.android.core.nostr.AppLink.Clip -> {
                 // Plays in the cassette card on top of Home. Someone new who then joins follows its maker.
@@ -780,6 +812,7 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
             // Who a new account follows from the start (the link's person and MiniPicks, already
             // ticked), then a few more from the feed.
             val invitedBy = (pendingLink as? net.minipod.android.core.nostr.AppLink.Person)?.pubkey
+                ?: (pendingLink as? net.minipod.android.core.nostr.AppLink.Invite)?.let { net.minipod.android.core.InviteLink.parse(it.link)?.from }
             val suggestions = remember(feed.posts, linkAuthor) {
                 val first = listOfNotNull(
                     linkAuthor?.let { SignInPerson(it.pubkey, it.username, it.avatarUrl) },
@@ -792,6 +825,20 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
                 onDone = { closeSignIn() }, suggestions = suggestions, invitedBy = invitedBy,
                 followOnJoin = listOfNotNull(MiniPicksConfig.OWNER_PUBKEY, invitedBy, linkAuthor?.pubkey)
             )
+        }
+        MPSheet(linkInvite, {
+            linkInvite = null
+            if (!signedIn && !actOnInvite) net.minipod.android.core.nostr.AppLink.pending.value = null
+        }) { invite ->
+            MPLinkInvitePage(invite, privateStore, signedIn,
+                onClose = { linkInvite = null; if (!signedIn) net.minipod.android.core.nostr.AppLink.pending.value = null },
+                onGetStarted = { actOnInvite = true; linkInvite = null; signIn {} },
+                onReply = {
+                    linkInvite = null
+                    privateArea.openChat(invite.from, feedVM.audioPlayer, autoplay = false)
+                    listenMode = "private"; tab = "chats"
+                },
+                onJoin = { askToJoin(invite); linkInvite = null })
         }
         MPSheet(report, { report = null }) { target ->
             MPReportPage(target, onDone = { report = null }) {

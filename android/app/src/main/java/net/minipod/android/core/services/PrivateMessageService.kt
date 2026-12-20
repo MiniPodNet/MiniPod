@@ -138,7 +138,8 @@ class PrivateMessageService(
         groupId: String? = null,
         replyTo: String? = null,
         aboutClip: String? = null,
-        signer: PrivateSigner
+        signer: PrivateSigner,
+        invite: String? = null
     ): Nip17.Message = coroutineScope {
         val me = signer.publicKeyHex
         val others = recipients.distinct().filter { it != me }
@@ -153,7 +154,9 @@ class PrivateMessageService(
         val (file, urls) = encryptAndUpload(audio, signer)
         val extra = (groupId?.let { listOf(listOf(Nip17.GROUP_TAG, it)) } ?: emptyList()) +
             (replyTo?.let { listOf(listOf("e", it, "")) } ?: emptyList()) +
-            (aboutClip?.let { listOf(listOf(Nip17.ABOUT_CLIP_TAG, it)) } ?: emptyList())
+            (aboutClip?.let { listOf(listOf(Nip17.ABOUT_CLIP_TAG, it)) } ?: emptyList()) +
+            // The first answer to someone's link says which link (to one person only).
+            (invite?.takeIf { others.size == 1 }?.let { listOf(listOf(net.minipod.android.core.InviteLink.INVITE_TAG, it)) } ?: emptyList())
         val rumor = Nip17.voiceNoteRumor(me, others, urls[0], file, mimeType, durationSeconds, subject, extra, fallbackUrls = urls.drop(1))
         val failed = deliver(rumor, others, inboxes[me] ?: DEFAULT_INBOX_RELAYS, inboxes, signer)
         if (failed.isNotEmpty()) throw SendError.NotDelivered(failed)
@@ -217,6 +220,23 @@ class PrivateMessageService(
         }
         if (urls.isEmpty()) throw SendError.UploadFailed
         return file to urls
+    }
+
+    // ── Invite links ──
+
+    /** Scrambles a note for an invite link and stores it on the usual private-note servers. */
+    suspend fun uploadForInvite(audio: ByteArray, durationSeconds: Int, signer: PrivateSigner): net.minipod.android.core.InviteLink.Note {
+        val (file, urls) = encryptAndUpload(audio, signer)
+        val u = android.net.Uri.parse(urls[0])
+        val origin = "https://" + (u.host ?: throw SendError.UploadFailed) + (if (u.port > 0) ":${u.port}" else "")
+        return net.minipod.android.core.InviteLink.Note(file.sha256, file.keyHex, file.nonceHex, durationSeconds, origin)
+    }
+
+    /** Asks the person who made a link to add you to their group: one empty note with the link's id. */
+    suspend fun sendJoinRequest(inviter: String, invite: String, group: String, signer: PrivateSigner): Nip17.Message? {
+        val rumor = Rumor(signer.publicKeyHex, Nip17.CHAT_MESSAGE_KIND,
+            listOf(listOf("p", inviter), listOf(net.minipod.android.core.InviteLink.INVITE_TAG, invite), listOf(net.minipod.android.core.InviteLink.JOIN_TAG, group)), "")
+        return if (sendInRoom(rumor, listOf(inviter), signer)) Nip17.parse(rumor) else null
     }
 
     // ── Clips for Friends ──
