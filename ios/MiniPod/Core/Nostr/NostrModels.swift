@@ -231,8 +231,11 @@ enum ClipLink {
 enum AppLink: Equatable {
     case clip(id: String)
     case person(pubkey: String)
+    /// minipod.net/i/…: an invite link with a voice note or a group (docs/invites.md).
+    case invite(link: String)
 
     init?(url: URL) {
+        if InviteLink(url: url) != nil { self = .invite(link: url.absoluteString); return }
         guard let host = url.host?.lowercased() else { return nil }
         var parts = url.pathComponents.filter { $0 != "/" }
         // minipod://u/<npub>: the "I have MiniPod" button on the invite page. The first part is the host there.

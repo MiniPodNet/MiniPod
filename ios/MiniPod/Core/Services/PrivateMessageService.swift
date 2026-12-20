@@ -169,6 +169,7 @@ final class PrivateMessageService {
         groupId: String? = nil,
         replyTo: String? = nil,
         aboutClip: String? = nil,
+        invite: String? = nil,
         signer: PrivateSigner,
         blossomServers: [String]
     ) async throws -> NIP17.Message {
@@ -192,13 +193,17 @@ final class PrivateMessageService {
         let (file, urls) = try await encryptAndUpload(audio, signer: signer, blossomServers: blossomServers)
 
         // 3. One rumor, wrapped separately for every person (the user included).
+        var extra: [[String]] = []
+        if let groupId { extra.append([NIP17.groupTag, groupId]) }
+        // NIP-17: an `e` tag makes this an answer to that note.
+        if let replyTo { extra.append(["e", replyTo, ""]) }
+        if let aboutClip { extra.append([NIP17.aboutClipTag, aboutClip]) }
+        // The first answer to someone's link says which link (to one person only).
+        if let invite, others.count == 1 { extra.append([InviteLink.inviteTag, invite]) }
         let rumor = NIP17.voiceNoteRumor(sender: me, recipients: others, url: urls[0],
                                          fallbackURLs: Array(urls.dropFirst()), file: file,
                                          mimeType: mimeType, durationSeconds: durationSeconds, subject: subject,
-                                         extraTags: (groupId.map { [[NIP17.groupTag, $0]] } ?? [])
-                                            // NIP-17: an `e` tag makes this an answer to that note.
-                                            + (replyTo.map { [["e", $0, ""]] } ?? [])
-                                            + (aboutClip.map { [[NIP17.aboutClipTag, $0]] } ?? []))
+                                         extraTags: extra)
         let failed = await deliver(rumor, to: others, ownInbox: inboxes[me] ?? Self.defaultInboxRelays,
                                    inboxes: inboxes, signer: signer)
         guard failed.isEmpty else { throw SendError.notDelivered(failed) }
@@ -387,6 +392,23 @@ final class PrivateMessageService {
             for await (person, ok) in group where !ok && person != me { failed.append(person) }
         }
         return failed
+    }
+
+    // MARK: Invite links
+
+    /// Scrambles a note for an invite link and stores it on the usual private-note servers.
+    func uploadForInvite(_ audio: Data, signer: PrivateSigner, blossomServers: [String]) async throws -> InviteLink.Note {
+        let (file, urls) = try await encryptAndUpload(audio, signer: signer, blossomServers: blossomServers)
+        guard let first = URL(string: urls[0]), let host = first.host else { throw SendError.uploadFailed }
+        let origin = "https://" + host + (first.port.map { ":\($0)" } ?? "")
+        return InviteLink.Note(sha256: file.sha256, keyHex: file.keyHex, nonceHex: file.nonceHex, duration: 0, origin: origin)
+    }
+
+    /// Asks the person who made a link to add you to their group: one empty note with the link's id.
+    func sendJoinRequest(to inviter: String, invite: String, group: String, signer: PrivateSigner) async -> NIP17.Message? {
+        let rumor = Rumor(pubkey: signer.publicKey, kind: NIP17.chatMessageKind,
+                          tags: [["p", inviter], [InviteLink.inviteTag, invite], [InviteLink.joinTag, group]], content: "")
+        return await sendInRoom(rumor, to: [inviter], signer: signer) ? NIP17.parse(rumor) : nil
     }
 
     /// A heart on a private note: a kind 7 reaction sent inside the same room, so only the

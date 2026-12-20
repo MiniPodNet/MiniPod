@@ -72,6 +72,7 @@
 		F81E0E31B0B14C0D9A51C0A1 /* MiniPicksApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = F81E0E33B0B14C0D9A51C0A1 /* MiniPicksApproval.swift */; };
 		A1B2C3D4E5F6071829304A5B /* LNURLPay.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6071829304A5C /* LNURLPay.swift */; };
 		8771CBD015B34E95B6AAE0DD /* PrivateGroups.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2D3136720A146E089708120 /* PrivateGroups.swift */; };
+		8EAE38D5D4D9125DE4387911 /* InviteLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75AC27DDC1C2381C640CF12C /* InviteLinks.swift */; };
 		A1B2C3D4E5F60718293A4B02 /* MarmotService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B01 /* MarmotService.swift */; };
 		A1B2C3D4E5F60718293A4B04 /* MarmotKit.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B03 /* MarmotKit.swift */; };
 		87B73EF39429AFFD16DE1738 /* VoiceNoteText.swift in Sources */ = {isa = PBXBuildFile; fileRef = D37154296332CD0B3DB7F9B1 /* VoiceNoteText.swift */; };
@@ -81,6 +82,7 @@
 		92F63C241601BD9AC352B13A /* MPComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68AC3A72A66E361D1B116CF0 /* MPComponents.swift */; };
 		9473A5CAFF3B4696925FE96B /* PrivateMessageService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5385D427F94A40539C5F7AA5 /* PrivateMessageService.swift */; };
 		95E1A6C49FE34744A6E0CCCA /* MPPrivateViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D5642DD3B3E4A47A27A7400 /* MPPrivateViews.swift */; };
+		0EE97B4091BC7749A420B7B8 /* MPLinkInviteView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D65B652E8CE7AD8FB8F73948 /* MPLinkInviteView.swift */; };
 		9DEF655882F34AA9394488DD /* MPGlass.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D88340667FE403222259B39 /* MPGlass.swift */; };
 		A0CCEEBBA75CDFFC29D06DE0 /* BlossomResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 542B4B80BB78E927CD771FB3 /* BlossomResolver.swift */; };
 		A13AAC2448E8FAA9AF1D9A0D /* TimeFormatters.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E56E4AD9F78378A18902D28 /* TimeFormatters.swift */; };
@@ -129,6 +131,7 @@
 		137A262B835CFF9916933A96 /* AvatarPatternView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AvatarPatternView.swift; sourceTree = "<group>"; };
 		159C4F3E805547288F30F275 /* NostrCipher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NostrCipher.swift; sourceTree = "<group>"; };
 		1D5642DD3B3E4A47A27A7400 /* MPPrivateViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MPPrivateViews.swift; sourceTree = "<group>"; };
+		D65B652E8CE7AD8FB8F73948 /* MPLinkInviteView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MPLinkInviteView.swift; sourceTree = "<group>"; };
 		1D88340667FE403222259B39 /* MPGlass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MPGlass.swift; sourceTree = "<group>"; };
 		2184D57B8CC30C67135C77C9 /* NIP46.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NIP46.swift; sourceTree = "<group>"; };
 		222533716617FD866CC457B9 /* ProfileService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileService.swift; sourceTree = "<group>"; };
@@ -201,6 +204,7 @@
 		B8D86CD45EB8A6D4143263A0 /* NIP09.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NIP09.swift; sourceTree = "<group>"; };
 		BC57675E8B3E6A4D5A676104 /* NIP25.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NIP25.swift; sourceTree = "<group>"; };
 		C2D3136720A146E089708120 /* PrivateGroups.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivateGroups.swift; sourceTree = "<group>"; };
+		75AC27DDC1C2381C640CF12C /* InviteLinks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InviteLinks.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B01 /* MarmotService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarmotService.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B03 /* MarmotKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Vendor/MarmotKit/MarmotKit.swift; sourceTree = SOURCE_ROOT; };
 		C6F37C9164D8D04D79C4BA93 /* FeedService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedService.swift; sourceTree = "<group>"; };
@@ -398,6 +402,7 @@
 				2CF42CBF9FA94F87ACA07044 /* TalkSession.swift */,
 				F81E0F33A0B14C0D9A51C0A1 /* TalkClips.swift */,
 				C2D3136720A146E089708120 /* PrivateGroups.swift */,
+				75AC27DDC1C2381C640CF12C /* InviteLinks.swift */,
 				A1B2C3D4E5F60718293A4B01 /* MarmotService.swift */,
 				1253236291E441BAAF0DA9E7 /* PrivateChatStore.swift */,
 				F81E0E33B0B14C0D9A51C0A1 /* MiniPicksApproval.swift */,
@@ -480,6 +485,7 @@
 				B7E1D2C3A4F5061728394A6C /* MPAccountsSheet.swift */,
 				328A75DF88304A3582CAEB28 /* MPGroupViews.swift */,
 				1D5642DD3B3E4A47A27A7400 /* MPPrivateViews.swift */,
+				D65B652E8CE7AD8FB8F73948 /* MPLinkInviteView.swift */,
 				F721A8D45A29BE65798F72C4 /* MPSignInView.swift */,
 				F7CF017EE4FD0B71E092BEE2 /* MPWhoView.swift */,
 				8B435A55DE454D7586F74DF8 /* MPTalkView.swift */,
@@ -587,6 +593,7 @@
 				B7E1D2C3A4F5061728394A6B /* MPAccountsSheet.swift in Sources */,
 				36A3E872FACD4BEE8227B3D1 /* MPGroupViews.swift in Sources */,
 				95E1A6C49FE34744A6E0CCCA /* MPPrivateViews.swift in Sources */,
+				0EE97B4091BC7749A420B7B8 /* MPLinkInviteView.swift in Sources */,
 				AD0786CEE155EA6A3A54993F /* MPSignInView.swift in Sources */,
 				0F47BAF2412E48399632BB04 /* MPWhoView.swift in Sources */,
 				6F7E03318CEE4C2591ADC577 /* MPTalkView.swift in Sources */,
@@ -621,6 +628,7 @@
 				6E523317923C40E09DD1918D /* TalkSession.swift in Sources */,
 				F81E0F31A0B14C0D9A51C0A1 /* TalkClips.swift in Sources */,
 				8771CBD015B34E95B6AAE0DD /* PrivateGroups.swift in Sources */,
+				8EAE38D5D4D9125DE4387911 /* InviteLinks.swift in Sources */,
 				A1B2C3D4E5F60718293A4B02 /* MarmotService.swift in Sources */,
 				A1B2C3D4E5F60718293A4B04 /* MarmotKit.swift in Sources */,
 				863CB6A3142E49F09816FED8 /* PrivateChatStore.swift in Sources */,

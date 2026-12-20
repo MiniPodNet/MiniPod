@@ -58,6 +58,14 @@ final class PrivateChatStore: ObservableObject {
     let marmot = MarmotService.shared
     /// MiniPod groups that went out as Marmot groups: Marmot group id -> MiniPod group id.
     @Published var marmotGroups: [String: String] = [:]
+    /// Requests to join your groups (from links you made) you said "Not now" to or answered.
+    @Published var doneJoins: Set<String> = []
+    /// Groups you asked to join from someone's link, by the link's group reference.
+    struct Asked: Codable, Equatable { let name: String; let from: String; let at: Int }
+    @Published var asked: [String: Asked] = [:]
+    /// Voice notes from invite links, kept only on this phone (the inbox never has them).
+    struct LinkNote: Codable, Equatable { let id: String; let from: String; let to: String; let at: Int; let note: InviteLink.Note }
+    private var linkNotes: [LinkNote] = []
     /// The account Marmot was last started for.
     private var marmotFor = ""
     /// Our own hearts on Marmot notes: note id -> the reaction's id, so it can be taken back.
@@ -94,7 +102,7 @@ final class PrivateChatStore: ObservableObject {
 
     /// One-to-one chats only (groups come separately), newest first, blocked people left out.
     func conversations(follows: Set<String>, blocked: Set<String>) -> [Conversation] {
-        Dictionary(grouping: messages.filter { !isFriendsClip($0) && !isPick($0) && $0.participants.count == 2 && $0.groupId == nil && $0.participants.contains(myPubkey) }) {
+        Dictionary(grouping: messages.filter { !isFriendsClip($0) && !isPick($0) && $0.participants.count == 2 && $0.groupId == nil && $0.join == nil && $0.participants.contains(myPubkey) }) {
             $0.participants.first { $0 != myPubkey } ?? ""
         }
         .filter { !$0.key.isEmpty && !blocked.contains($0.key) }
@@ -246,6 +254,114 @@ final class PrivateChatStore: ObservableObject {
         var newZaps = chatZaps
         for zap in rumors.compactMap(NIP17.parseZap) { newZaps[zap.id] = zap }
         chatZaps = newZaps
+        answeredInvites(rumors.compactMap(NIP17.parse))
+    }
+
+    // MARK: Invite links (docs/invites.md)
+
+    private func linkMessage(_ n: LinkNote) -> NIP17.Message {
+        NIP17.Message(id: n.id, sender: n.from, participants: [n.from, n.to], createdAt: n.at, text: nil,
+                      file: InviteLink.file(n.note), subject: nil, replyTo: nil, via: .nip17, fromInvite: true)
+    }
+
+    private func keep(_ n: LinkNote) {
+        guard !linkNotes.contains(where: { $0.id == n.id }) else { return }
+        linkNotes.append(n)
+        messages = (messages + [linkMessage(n)]).sorted { $0.createdAt > $1.createdAt }
+    }
+
+    /// Someone answered a link you made: they're no longer a stranger, and the note from the link
+    /// joins your chat with them. Only links still working count (7 days).
+    private func answeredInvites(_ found: [NIP17.Message]) {
+        var changed = false
+        for m in found where m.join == nil && m.sender != myPubkey && !accepted.contains(m.sender) {
+            guard let id = m.invite, let mine = InviteBook.working(myPubkey, id: id), mine.group == nil else { continue }
+            accepted.insert(m.sender)
+            if let note = mine.note { keep(LinkNote(id: "link-\(id)-\(m.sender.prefix(8))", from: myPubkey, to: m.sender, at: mine.createdAt, note: note)) }
+            changed = true
+        }
+        if changed { persist() }
+    }
+
+    /// Someone's link opened here: they count as someone you chose, and their note waits in your chat.
+    func openInvite(_ link: InviteLink) {
+        guard !myPubkey.isEmpty, link.from != myPubkey else { return }
+        accepted.insert(link.from)
+        if let note = link.note, link.group == nil {
+            let n = LinkNote(id: "link-\(link.id)-\(myPubkey.prefix(8))", from: link.from, to: myPubkey, at: Int(Date().timeIntervalSince1970), note: note)
+            keep(n)
+            heard.remove(n.id)
+        }
+        persist()
+        Task { await loadProfiles([link.from]) }
+    }
+
+    /// The id of the link to name in the first note back to someone whose link brought you here.
+    func inviteToAnswer(_ peer: String) -> String? {
+        guard let link = messages.first(where: { $0.fromInvite && $0.sender == peer }),
+              !messages.contains(where: { $0.sender == myPubkey && $0.participants.contains(peer) && !$0.fromInvite }) else { return nil }
+        return link.id.split(separator: "-").dropFirst().first.map(String.init)
+    }
+
+    /// Asks the link's maker to add you to their group.
+    func askToJoin(_ link: InviteLink, signer: PrivateSigner) async throws {
+        guard let group = link.group, let service else { return }
+        let owner = myPubkey
+        guard let sent = await service.sendJoinRequest(to: link.from, invite: link.id, group: group.id, signer: signer) else {
+            throw PrivateMessageService.SendError.uploadFailed
+        }
+        guard myPubkey == owner else { return }
+        messages.insert(sent, at: 0)
+        asked[group.id] = Asked(name: group.name, from: link.from, at: Int(Date().timeIntervalSince1970))
+        persist()
+    }
+
+    /// People asking to join one of your groups by a link you made, newest first.
+    func joinRequests(blocked: Set<String>) -> [(message: NIP17.Message, group: Group)] {
+        let all = allGroups(blocked: blocked)
+        var seen = Set<String>()
+        return messages.compactMap { m in
+            guard let join = m.join, let id = m.invite, m.sender != myPubkey, !doneJoins.contains(m.id), !blocked.contains(m.sender),
+                  let mine = InviteBook.working(myPubkey, id: id), mine.ref == join,
+                  let group = all.first(where: { $0.id == mine.group }), !group.members.contains(m.sender),
+                  seen.insert(m.sender + group.id).inserted else { return nil }
+            return (m, group)
+        }
+    }
+
+    func doneWithJoin(_ id: String) {
+        doneJoins.insert(id)
+        persist()
+    }
+
+    /// Groups you asked to join and aren't in yet (for 7 days).
+    func waitingToJoin(blocked: Set<String>) -> [(id: String, asked: Asked)] {
+        let now = Int(Date().timeIntervalSince1970)
+        let all = allGroups(blocked: blocked)
+        return asked.filter { _, a in now - a.at < InviteLink.days * 86400 && !all.contains { $0.members.contains(a.from) && $0.lastActivity >= a.at } }
+            .map { ($0.key, $0.value) }.sorted { $0.asked.at > $1.asked.at }
+    }
+
+    /// Makes a link: uploads the note (scrambled) if there is one, and remembers the link here.
+    /// The link's voice note, downloaded and unscrambled into a file to play.
+    func linkAudio(_ link: InviteLink) async throws -> URL {
+        guard let note = link.note, let service else { throw NIP17.FileError.badKey }
+        let data = try await service.loadVoiceNote(InviteLink.file(note))
+        let url = newLocalFile(for: "link-" + link.id, type: Self.audioType(of: data))
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        return url
+    }
+
+    func makeInvite(note: (url: URL, seconds: Int)? = nil, group: Group? = nil, signer: PrivateSigner? = nil, blossomServers: [String] = []) async throws -> InviteLink {
+        var link = InviteLink(from: myPubkey, id: NIP19.bytesToHex((0..<8).map { _ in UInt8.random(in: 0...255) }))
+        if let group { link.group = InviteLink.Group(id: UUID().uuidString.lowercased(), name: group.name.isEmpty ? "Group" : group.name) }
+        if let note {
+            guard let service, let signer else { throw PrivateMessageService.SendError.uploadFailed }
+            let up = try await service.uploadForInvite(try Data(contentsOf: note.url), signer: signer, blossomServers: blossomServers)
+            link.note = InviteLink.Note(sha256: up.sha256, keyHex: up.keyHex, nonceHex: up.nonceHex, duration: note.seconds, origin: up.origin)
+        }
+        InviteBook.add(InviteBook.Made(id: link.id, group: group?.id, ref: link.group?.id, createdAt: Int(Date().timeIntervalSince1970), note: link.note), myPubkey)
+        return link
     }
 
     private func loadProfiles() async {
@@ -368,7 +484,8 @@ final class PrivateChatStore: ObservableObject {
                        signer: PrivateSigner, blossomServers: [String]) async throws {
         guard let service else { return }
         let people = Array(Set(recipients).subtracting([myPubkey]))
-        if groupId == nil, aboutClip == nil, people.count == 1, Set(recipients).count == 1, await goesByMarmot(people[0]) {
+        // The first answer to someone's link goes as NIP-17: it has to name the link.
+        if groupId == nil, aboutClip == nil, people.count == 1, Set(recipients).count == 1, inviteToAnswer(people[0]) == nil, await goesByMarmot(people[0]) {
             let peer = people[0]
             try await sendByMarmot(fileURL: fileURL, mimeType: mimeType, duration: duration) { try await self.marmot.startDirect(peer) }
             return
@@ -376,8 +493,10 @@ final class PrivateChatStore: ObservableObject {
         let owner = myPubkey
         guard signer.publicKey == owner else { throw PrivateMessageService.SendError.uploadFailed }
         let audio = try Data(contentsOf: fileURL)
+        let answering = groupId == nil && people.count == 1 ? inviteToAnswer(people[0]) : nil
         let message = try await service.sendVoiceNote(audio: audio, mimeType: mimeType, durationSeconds: duration,
                                                       to: recipients, subject: subject, groupId: groupId, replyTo: replyTo, aboutClip: aboutClip,
+                                                      invite: answering,
                                                       signer: signer, blossomServers: blossomServers)
         // Sent. Kept here only for the account that sent it; another account in use by now never gets it.
         guard myPubkey == owner else { return }
@@ -584,6 +703,10 @@ final class PrivateChatStore: ObservableObject {
         mutedPeers = Set(stored["mutedPeers"] as? [String] ?? [])
         decidedPicks = stored["decidedPicks"] as? [String: String] ?? [:]
         marmotGroups = stored["marmotGroups"] as? [String: String] ?? [:]
+        doneJoins = Set(stored["doneJoins"] as? [String] ?? [])
+        asked = (stored["asked"] as? Data).flatMap { try? JSONDecoder().decode([String: Asked].self, from: $0) } ?? [:]
+        linkNotes = (stored["linkNotes"] as? Data).flatMap { try? JSONDecoder().decode([LinkNote].self, from: $0) } ?? []
+        messages = (messages.filter { !$0.fromInvite } + linkNotes.map(linkMessage)).sorted { $0.createdAt > $1.createdAt }
         if let data = stored["localGroups"] as? Data,
            let groups = try? JSONDecoder().decode([String: LocalGroup].self, from: data) {
             localGroups = groups
@@ -605,6 +728,9 @@ final class PrivateChatStore: ObservableObject {
             "mutedPeers": Array(mutedPeers),
             "decidedPicks": decidedPicks,
             "marmotGroups": marmotGroups,
+            "doneJoins": Array(doneJoins.suffix(500)),
+            "asked": (try? JSONEncoder().encode(asked)) ?? Data(),
+            "linkNotes": (try? JSONEncoder().encode(linkNotes.suffix(200))) ?? Data(),
             "localGroups": (try? JSONEncoder().encode(localGroups)) ?? Data()
         ], forKey: storageKey)
     }

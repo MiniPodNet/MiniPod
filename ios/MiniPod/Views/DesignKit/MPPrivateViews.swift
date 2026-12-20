@@ -647,6 +647,9 @@ struct MPSendToView: View {
     let onSend: (Target) -> Void
     let onFindSomeone: () -> Void
     let onNewGroup: () -> Void
+    /// Someone not on MiniPod: makes a link that carries this note.
+    var onSendLink: () async -> Void = {}
+    @State private var makingLink = false
 
     var body: some View {
         NavigationStack {
@@ -692,9 +695,19 @@ struct MPSendToView: View {
                 Section {
                     Button { onFindSomeone() } label: { Label("Someone else", systemImage: "magnifyingglass") }
                     Button { onNewGroup() } label: { Label("New group", systemImage: "person.2") }
-                    ShareLink(item: inviteText) {
-                        Label("Not on MiniPod? Send a link", systemImage: "link")
+                    Button {
+                        review.stop()
+                        makingLink = true
+                        Task { await onSendLink(); makingLink = false }
+                    } label: {
+                        HStack {
+                            Label("Not on MiniPod? Send a link", systemImage: "link")
+                            Spacer()
+                            if makingLink { ProgressView() }
+                        }
                     }
+                    .disabled(makingLink)
+                    .accessibilityHint("They can hear this note and reply")
                 }
                 .foregroundColor(palette.hiText)
             }

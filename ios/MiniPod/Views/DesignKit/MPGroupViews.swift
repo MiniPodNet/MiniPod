@@ -259,6 +259,16 @@ struct MPGroupInfoView: View {
     @State private var renaming = false
     @State private var newName = ""
     @State private var confirmLeave = false
+    @State private var linksOn = 0
+
+    /// A link to this group, shared at once. Anyone with it can ask; nobody gets in without being added.
+    private func shareLink(_ group: PrivateChatStore.Group) {
+        Task {
+            guard let link = try? await store.makeInvite(group: group) else { return }
+            linksOn = InviteBook.groupLinks(store.myPubkey, group: group.id).count
+            ShareSheet.present(UIActivityViewController(activityItems: [link.message], applicationActivities: nil))
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -268,6 +278,7 @@ struct MPGroupInfoView: View {
                 Text("This group is gone.").foregroundColor(palette.secondaryText)
             }
         }
+        .onAppear { linksOn = InviteBook.groupLinks(store.myPubkey, group: groupId).count }
     }
 
     private func content(_ group: PrivateChatStore.Group) -> some View {
@@ -305,6 +316,39 @@ struct MPGroupInfoView: View {
                         }
                         .buttonStyle(.plain)
                         Rectangle().fill(palette.rim).frame(height: 1)
+                        if !group.id.hasPrefix("room:") {
+                            // For people not on MiniPod: they ask, and someone in the group adds them.
+                            Button { shareLink(group) } label: {
+                                HStack(spacing: 11) {
+                                    Image(systemName: "link").font(.system(size: 15, weight: .semibold)).foregroundColor(palette.signal)
+                                        .frame(width: 38, height: 38)
+                                        .overlay(Circle().strokeBorder(palette.signal, style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text("Invite by link").font(.system(size: 16, weight: .semibold)).foregroundColor(palette.signal)
+                                        Text("For people not on MiniPod. You choose who gets in.").font(.system(size: 13)).foregroundColor(palette.secondaryText)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.vertical, 8).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            Rectangle().fill(palette.rim).frame(height: 1)
+                            if linksOn > 0 {
+                                Button {
+                                    InviteBook.switchOff(store.myPubkey, group: group.id)
+                                    linksOn = 0
+                                } label: {
+                                    HStack {
+                                        Text("Switch off invite links").font(.system(size: 16)).foregroundColor(palette.hiText)
+                                        Spacer()
+                                        Text("\(linksOn) working").font(.system(size: 13)).foregroundColor(palette.secondaryText)
+                                    }
+                                    .padding(.vertical, 12).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                Rectangle().fill(palette.rim).frame(height: 1)
+                            }
+                        }
                     }
                     ForEach(Array(members.enumerated()), id: \.element) { index, pubkey in
                         if index > 0 { Rectangle().fill(palette.rim).frame(height: 1) }

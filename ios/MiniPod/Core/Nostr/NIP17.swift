@@ -186,6 +186,11 @@ enum NIP17 {
         var sharedFrom: String? = nil
         /// A notice, not a note: `sender` shared this many earlier notes with the people just added.
         var sharedNotes: Int? = nil
+        /// Answers an invite link (docs/invites.md): its id. With `join`, it asks to join that group.
+        var invite: String? = nil
+        var join: String? = nil
+        /// The voice note an invite link carried: kept only on this phone, never sent, so it can't be hearted.
+        var fromInvite = false
 
         /// Who is speaking in the note.
         var speaker: String { sharedFrom ?? sender }
@@ -200,6 +205,16 @@ enum NIP17 {
 
     /// Reads a kind 14 or 15 rumor. Anything else, or a file without a key, is ignored.
     static func parse(_ rumor: Rumor) -> Message? {
+        guard var message = parseNote(rumor) else { return nil }
+        // Only between two people: an answer to a link goes to the one who made it.
+        if message.participants.count == 2, let invite = rumor.value(InviteLink.inviteTag), invite.count == 16, invite.allSatisfy(\.isHexDigit) {
+            message.invite = invite.lowercased()
+            if let join = rumor.value(InviteLink.joinTag), join.count == 36 { message.join = join.lowercased() }
+        }
+        return message
+    }
+
+    private static func parseNote(_ rumor: Rumor) -> Message? {
         let participants = Set(rumor.values("p") + [rumor.pubkey])
         let subject = rumor.value("subject")
         let replyTo = rumor.tags.first { $0.first == "e" && $0.count > 1 }?[1]

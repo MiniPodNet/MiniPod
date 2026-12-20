@@ -98,7 +98,9 @@ extension PrivateChatStore {
 
     /// Someone you don't follow added you, and you haven't joined, written or made it yourself.
     func isGroupInvite(_ group: Group, follows: Set<String>) -> Bool {
-        !acceptedGroups.contains(group.id) && localGroups[group.id] == nil
+        // You asked to join it from their link.
+        if asked.values.contains(where: { group.members.contains($0.from) && group.lastActivity >= $0.at }) { return false }
+        return !acceptedGroups.contains(group.id) && localGroups[group.id] == nil
             && !group.messages.contains { $0.sender == myPubkey } && !follows.contains(group.creator)
     }
 

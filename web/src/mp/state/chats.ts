@@ -594,7 +594,8 @@ export async function sendToOpen(audio: Blob, duration: number) {
     const open = s.open
     const group = open.kind === 'group' ? groups(s).find(x => x.id === open.id) : undefined
     let marmotGroup: string | undefined
-    if (open.kind === 'person' && await goesByMarmot(open.id)) marmotGroup = await marmot.startDirect(open.id)
+    // The first answer to someone's link goes as NIP-17: it has to name the link.
+    if (open.kind === 'person' && !opts.invite && await goesByMarmot(open.id)) marmotGroup = await marmot.startDirect(open.id)
     else if (group && isMarmotGroup(group.id)) marmotGroup = mlsId(group.id)
     // A new group with nothing in it yet goes by Marmot when everyone in it can.
     else if (group && !group.messages.length && !group.id.startsWith('room:') && s.localGroups[group.id] && marmot.ready && await marmot.everyoneHasJoinKey(recipients)) {
