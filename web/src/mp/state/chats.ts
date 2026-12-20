@@ -496,6 +496,7 @@ export async function sendToOpen(audio: Blob, duration: number) {
     const g = groups(s).find(x => x.id === s.open!.id)
     if (!g) return
     recipients = g.members.filter(p => p !== s.owner)
+    if (!recipients.length) throw new Error('Nobody is in this group yet. Add people or send them an invite link first.')
     // Notes from other apps have no MiniPod id; keep their room as it is so it stays one chat.
     opts = { subject: g.name, groupId: g.id.startsWith('room:') ? undefined : g.id }
   }

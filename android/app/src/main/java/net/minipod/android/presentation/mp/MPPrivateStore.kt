@@ -302,6 +302,7 @@ class PrivateChatStore(
     /** Notes from other apps have no MiniPod id; the first MiniPod note keeps their room so it stays one chat. */
     suspend fun sendGroupNote(file: File, duration: Int, g: Group, replyTo: String?, signer: PrivateSigner) {
         val recipients = (g.members - myPubkey).sorted()
+        if (recipients.isEmpty()) throw IllegalStateException("Nobody is in this group yet. Add people or send them an invite link first.")
         // A Marmot group, or a new MiniPod group whose people all have Marmot: sent as Marmot.
         val existing = marmotGroupOf(g.id)
         val asNewMarmot = existing == null && g.messages.isEmpty() && !g.id.startsWith("room:") && marmotReady &&

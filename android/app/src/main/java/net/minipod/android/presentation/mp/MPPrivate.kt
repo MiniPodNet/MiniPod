@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -493,12 +494,13 @@ private fun ChatsList(area: MPPrivateArea, follows: Set<String>, player: AudioPl
                 Text(if (area.usesSignerApp) "Couldn't open your chats. Your signer app may need you to allow MiniPod to read private notes. MiniPod will try again in a moment."
                     else "Couldn't check your chats. MiniPod will try again in a moment.", fontSize = 14.5.sp, color = LocalMPPalette.current.secondaryText,
                     textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 60.dp))
-            else Welcome()
+            else Welcome { area.noteForNewChat = null; area.showNewGroup = true }
             return@Column
         }
-        Row(Modifier.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Icon(Icons.Outlined.Lock, null, tint = palette.secondaryText, modifier = Modifier.size(13.dp))
-            Text("Only the people in a chat can hear it.", fontSize = 12.5.sp, color = palette.secondaryText)
+            Text("Only the people in a chat can hear it.", fontSize = 12.5.sp, color = palette.secondaryText, modifier = Modifier.weight(1f))
+            NewGroupButton(big = false) { area.noteForNewChat = null; area.showNewGroup = true }
         }
         if (waiting > 0) {
             Row(
@@ -630,7 +632,7 @@ private fun Checking() {
 
 /** First time: three short lines instead of an empty page. */
 @Composable
-private fun Welcome() {
+private fun Welcome(onNewGroup: () -> Unit) {
     val palette = LocalMPPalette.current
     val steps = listOf("Start a chat with one person or a group.", "Hold the button and talk. Let go to send.", "Notes from people you don't follow wait in Requests.")
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(top = 24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -649,6 +651,26 @@ private fun Welcome() {
                 }
                 MPDivider()
             }
+        }
+        NewGroupButton(big = true, modifier = Modifier.padding(top = 10.dp), onClick = onNewGroup)
+    }
+}
+
+/** Starts a group with just a name: no note to record first, people can come later. */
+@Composable
+private fun NewGroupButton(big: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val palette = LocalMPPalette.current
+    Row(
+        modifier.heightIn(min = 44.dp).clip(CircleShape).mpTap(label = "New group", onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            Modifier.height(if (big) 44.dp else 32.dp).border(1.dp, palette.signal.copy(alpha = 0.6f), CircleShape)
+                .padding(horizontal = if (big) 18.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(Icons.Outlined.People, null, tint = palette.signal, modifier = Modifier.size(if (big) 18.dp else 15.dp))
+            Text("New group", fontSize = if (big) 15.5.sp else 13.sp, fontWeight = FontWeight.SemiBold, color = palette.signal)
         }
     }
 }
@@ -1511,7 +1533,8 @@ private fun MPPeoplePicker(
     val alreadyIn = existing?.members ?: setOf(store.myPubkey)
     val total = alreadyIn.size + picked.size
     val full = total >= Nip17.MAX_PARTICIPANTS
-    val canFinish = picked.isNotEmpty() && (existing != null || name.isNotBlank())
+    // Adding needs someone; a new group needs only a name: people can be added or invited by link later.
+    val canFinish = if (existing != null) picked.isNotEmpty() else name.isNotBlank()
     val q = query.trim().lowercase()
     val pool = (follows - area.blocked - alreadyIn).sortedBy { store.name(it).lowercase() }
     val matching = if (q.isEmpty()) pool else pool.filter { store.name(it).lowercase().contains(q) || store.profiles[it]?.username?.lowercase()?.contains(q) == true }

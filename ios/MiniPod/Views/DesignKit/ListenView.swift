@@ -1918,8 +1918,13 @@ struct ListenView: View {
                     welcome
                 }
             } else {
-                Label("Only the people in a chat can hear it.", systemImage: "lock")
-                    .font(.system(size: 12.5)).foregroundColor(palette.secondaryText).padding(.bottom, 8)
+                HStack(spacing: 8) {
+                    Label("Only the people in a chat can hear it.", systemImage: "lock")
+                        .font(.system(size: 12.5)).foregroundColor(palette.secondaryText)
+                    Spacer(minLength: 4)
+                    newGroupButton(big: false)
+                }
+                .padding(.bottom, 8)
                 if waiting > 0 {
                     Button { showRequests = true } label: {
                         HStack(spacing: 12) {
@@ -2061,8 +2066,26 @@ struct ListenView: View {
                 }
             }
             .padding(.top, 14)
+            newGroupButton(big: true).padding(.top, 18)
         }
         .padding(.horizontal, 12).padding(.top, 24)
+    }
+
+    /// Starts a group with just a name: no note to record first, people can come later.
+    private func newGroupButton(big: Bool) -> some View {
+        Button {
+            noteForNewChat = nil
+            showNewGroup = true
+        } label: {
+            Label("New group", systemImage: "person.2")
+                .font(.system(size: big ? 15.5 : 13, weight: .semibold))
+                .foregroundColor(palette.signal)
+                .padding(.horizontal, big ? 18 : 12).frame(height: big ? 44 : 32)
+                .overlay(Capsule().strokeBorder(palette.signal.opacity(0.6), lineWidth: 1))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .frame(minHeight: 44)
     }
 
     // MARK: Conversation

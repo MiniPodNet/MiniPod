@@ -45,8 +45,8 @@ struct MPNewGroupView: View {
     private var total: Int { alreadyIn.count + picked.count }
     private var full: Bool { total >= NIP17.maxParticipants }
     private var canFinish: Bool {
-        // A group can start with just one other person; more can be added later.
-        !picked.isEmpty && (existing != nil || !name.trimmingCharacters(in: .whitespaces).isEmpty)
+        // Adding needs someone; a new group needs only a name: people can be added or invited by link later.
+        existing != nil ? !picked.isEmpty : !name.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     private var people: [String] {

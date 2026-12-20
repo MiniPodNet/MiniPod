@@ -91,7 +91,10 @@ function ChatsList() {
             <Play size={14} fill="currentColor" strokeWidth={0} /> Play new notes · {fresh}
           </button>
         )}
-        <div className="row dim center" style={{ gap: 6, fontSize: 12.5, justifyContent: 'center', padding: '2px 0 4px' }}><Lock size={12} /> Only the people in a chat can hear it.</div>
+        <div className="row dim" style={{ gap: 6, fontSize: 12.5, justifyContent: 'space-between', padding: '2px 0 4px' }}>
+          <span className="row" style={{ gap: 6 }}><Lock size={12} /> Only the people in a chat can hear it.</span>
+          <NewGroupButton />
+        </div>
         {clips.length > 0 && <FriendsClipsRow first={clips[clips.length - 1]} count={clips.length} />}
         {requests.length > 0 && (
           <button type="button" className="chatrow press" onClick={() => openSheet({ type: 'chatRequests' })}>
@@ -214,7 +217,17 @@ function Welcome({ loading, failed }: { loading: boolean; failed: boolean }) {
       <ol className="stack" style={{ gap: 10, marginTop: 10, textAlign: 'left', listStyle: 'none', padding: 0 }}>
         {steps.map((t, i) => <li key={i} className="row" style={{ gap: 10 }}><span className="stepnum">{i + 1}</span><span style={{ fontSize: 15 }}>{t}</span></li>)}
       </ol>
+      <NewGroupButton big />
     </div>
+  )
+}
+
+/** Starts a group with just a name: no note to record first, people can come later. */
+function NewGroupButton({ big }: { big?: boolean }) {
+  return (
+    <button type="button" className={cx('newgroup press', big && 'big')} onClick={() => { dropWaitingNote(); openSheet({ type: 'pickPeople', group: true }) }}>
+      <Users size={big ? 17 : 14} aria-hidden="true" /> New group
+    </button>
   )
 }
 
@@ -568,8 +581,10 @@ export function PickPeopleSheet({ group, addTo }: { group: boolean; addTo?: stri
     if (chosen.length + taken >= MAX_PARTICIPANTS) return toast(GROUP_FULL)
     setChosen([...chosen, pk])
   }
+  // Adding needs someone; a new group needs only a name: people can be added or invited by link later.
+  const canStart = existing ? chosen.length > 0 : chosen.length > 0 || name.trim().length > 0
   const start = () => {
-    if (!chosen.length) return
+    if (!canStart) return
     if (existing) return addPeople(existing, chosen, close)
     const id = createGroup(name.trim() || chosen.map(pk => nameOf(pk).split(' ')[0]).slice(0, 3).join(', '), chosen)
     close()
@@ -578,7 +593,7 @@ export function PickPeopleSheet({ group, addTo }: { group: boolean; addTo?: stri
   return (
     <Sheet title={existing ? 'Add people' : group ? 'New group' : 'New chat'} cancel="Cancel">
       <div className="stack" style={{ gap: 12, padding: '4px 2px 30px' }}>
-        {group && !existing && <div className="field"><input value={name} maxLength={60} placeholder="Group name (optional)" aria-label="Group name" onChange={e => setName(e.target.value)} /></div>}
+        {group && !existing && <div className="field"><input value={name} maxLength={60} placeholder="Group name" aria-label="Group name" onChange={e => setName(e.target.value)} /></div>}
         <div className="field"><input value={query} placeholder="Name, or paste a Nostr address" aria-label="Find people" autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={e => setQuery(e.target.value)} /></div>
         {group && (
           <div className="row" style={{ justifyContent: 'space-between', fontSize: 11, fontWeight: 600, letterSpacing: 1.3 }}>
@@ -600,7 +615,7 @@ export function PickPeopleSheet({ group, addTo }: { group: boolean; addTo?: stri
             </button>
           )
         })}
-        {group && <button type="button" className="btn main press" disabled={!chosen.length} onClick={start}>{existing ? 'Add' : 'Start group'}</button>}
+        {group && <button type="button" className="btn main press" disabled={!canStart} onClick={start}>{existing ? 'Add' : 'Start group'}</button>}
       </div>
     </Sheet>
   )

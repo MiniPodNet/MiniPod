@@ -177,11 +177,19 @@ extension PrivateChatStore {
         persist()
     }
 
+    enum GroupError: LocalizedError {
+        case nobodyYet
+        var errorDescription: String? {
+            "Nobody is in this group yet. Add people or send them an invite link first."
+        }
+    }
+
     /// Sends a voice note to the group. Notes from other apps have no MiniPod id; the first
     /// MiniPod note keeps using their room key so it stays the same chat.
     func sendGroupNote(fileURL: URL, duration: Int, group: Group, replyTo: String? = nil,
                        signer: PrivateSigner, blossomServers: [String]) async throws {
         let recipients = group.members.subtracting([myPubkey]).sorted()
+        guard !recipients.isEmpty else { throw GroupError.nobodyYet }
         // A Marmot group, or a new MiniPod group whose people all have Marmot: sent as Marmot.
         let existing = marmotGroup(of: group.id)
         let asNewMarmot = existing == nil && group.messages.isEmpty && !group.id.hasPrefix("room:") && marmotReady
