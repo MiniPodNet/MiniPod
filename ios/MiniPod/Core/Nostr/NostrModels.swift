@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 // MARK: - Core Nostr Event
 
@@ -225,17 +226,42 @@ enum ClipLink {
         }
         return URL(string: base + identifier)
     }
+
+    /// The short link, or the long one when the website can't be asked.
+    static func short(for post: AudioPost, relayHints: [String]) async -> URL? {
+        var seen = Set<String>()
+        let hints = Array((MiniPicksConfig.relays + relayHints).filter { seen.insert($0).inserted }.prefix(4))
+        return await ShortLinks.clip(id: post.id, author: post.pubkey, kind: post.nostrEvent?.kind ?? 1222, relays: hints,
+                                     long: url(for: post, relayHints: relayHints))
+    }
+
+    @MainActor static func share(_ post: AudioPost, relayHints: [String]) {
+        Task {
+            guard let url = await short(for: post, relayHints: relayHints) else { return }
+            ShareSheet.present(UIActivityViewController(activityItems: [url], applicationActivities: nil))
+        }
+    }
+
+    @MainActor static func copy(_ post: AudioPost, relayHints: [String], done: @escaping () -> Void) {
+        Task {
+            guard let url = await short(for: post, relayHints: relayHints) else { return }
+            UIPasteboard.general.url = url
+            done()
+        }
+    }
 }
 
-/// A minipod.net link opened in the app: /clip/<nevent, note or hex id> or /u/<npub>.
+/// A minipod.net link opened in the app: a short one, or /clip/<nevent, note or hex id> or /u/<npub>.
 enum AppLink: Equatable {
     case clip(id: String)
     case person(pubkey: String)
-    /// minipod.net/i/…: an invite link with a voice note or a group (docs/invites.md).
-    case invite(link: String)
+    /// /c, /p, /n or /g: what it's for has to be asked for first (docs/invites.md).
+    case short(ShortLink)
+    /// A voice note or group from a short link, opened and checked.
+    case invite(InviteLink)
 
     init?(url: URL) {
-        if InviteLink(url: url) != nil { self = .invite(link: url.absoluteString); return }
+        if let short = ShortLink(url: url) { self = .short(short); return }
         guard let host = url.host?.lowercased() else { return nil }
         var parts = url.pathComponents.filter { $0 != "/" }
         // minipod://u/<npub>: the "I have MiniPod" button on the invite page. The first part is the host there.

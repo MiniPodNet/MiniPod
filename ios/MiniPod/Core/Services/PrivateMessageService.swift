@@ -266,7 +266,7 @@ final class PrivateMessageService {
     /// Scrambles the audio on the phone and stores it on two servers, so one being down or
     /// blocked doesn't make the note unplayable.
     private func encryptAndUpload(_ audio: Data, signer: PrivateSigner,
-                                  blossomServers: [String]) async throws -> (NIP17.EncryptedFile, [String]) {
+                                  blossomServers: [String], oneTimeKey: secp256k1.Signing.PrivateKey? = nil) async throws -> (NIP17.EncryptedFile, [String]) {
         let file = try NIP17.encryptFile(audio)
         let own = blossomServers == BlossomServers.fallbacks ? [] : blossomServers
         let servers = Array(NSOrderedSet(array: own + BlossomServers.privateNotes)) as? [String] ?? BlossomServers.privateNotes
@@ -274,7 +274,7 @@ final class PrivateMessageService {
         // server can't tell whose note it is. The person's own key is used only with a server that
         // answered and refused that key (some accept known accounts only); a server that timed out
         // or couldn't be reached never gets it.
-        let key = try secp256k1.Signing.PrivateKey()
+        let key = try oneTimeKey ?? secp256k1.Signing.PrivateKey()
         let oneTime = LocalEventSigner(privateKeyBytes: Array(key.dataRepresentation),
                                        publicKeyHex: NIP19.bytesToHex(key.publicKey.xonly.bytes))
         var urls: [String] = []
@@ -397,11 +397,22 @@ final class PrivateMessageService {
     // MARK: Invite links
 
     /// Scrambles a note for an invite link and stores it on the usual private-note servers.
-    func uploadForInvite(_ audio: Data, signer: PrivateSigner, blossomServers: [String]) async throws -> InviteLink.Note {
-        let (file, urls) = try await encryptAndUpload(audio, signer: signer, blossomServers: blossomServers)
+    /// Also returns the one-time key it was stored with, which can delete it. Only the usual servers are
+    /// used, not the person's own: those are the only ones an app that opens the link will ask.
+    func uploadForInvite(_ audio: Data, signer: PrivateSigner) async throws -> (note: InviteLink.Note, fileKey: String) {
+        let key = try secp256k1.Signing.PrivateKey()
+        let (file, urls) = try await encryptAndUpload(audio, signer: signer, blossomServers: [], oneTimeKey: key)
         guard let first = URL(string: urls[0]), let host = first.host else { throw SendError.uploadFailed }
         let origin = "https://" + host + (first.port.map { ":\($0)" } ?? "")
-        return InviteLink.Note(sha256: file.sha256, keyHex: file.keyHex, nonceHex: file.nonceHex, duration: 0, origin: origin)
+        return (InviteLink.Note(sha256: file.sha256, keyHex: file.keyHex, nonceHex: file.nonceHex, duration: 0, origin: origin),
+                NIP19.bytesToHex(Array(key.dataRepresentation)))
+    }
+
+    /// Tells whoever's link brought you that you've joined. Only sent right after making an account.
+    func sendJoined(to inviter: String, invite: String?, signer: PrivateSigner) async -> Bool {
+        let rumor = Rumor(pubkey: signer.publicKey, kind: NIP17.chatMessageKind,
+                          tags: [["p", inviter]] + (invite.map { [[InviteLink.inviteTag, $0]] } ?? []) + [[InviteLink.joinedTag, "1"]], content: "")
+        return await sendInRoom(rumor, to: [inviter], signer: signer)
     }
 
     /// Asks the person who made a link to add you to their group: one empty note with the link's id.

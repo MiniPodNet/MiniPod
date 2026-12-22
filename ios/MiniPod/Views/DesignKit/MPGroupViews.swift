@@ -253,20 +253,25 @@ struct MPGroupInfoView: View {
     let groupId: String
     let follows: Set<String>
     let blocked: Set<String>
+    /// Signs the group's link.
+    let makeSigner: () throws -> PrivateSigner
     var onShare: (_ groupId: String, _ people: [String], _ last: Int?) -> Void = { _, _, _ in }
     let onLeft: () -> Void
     @State private var showAdd = false
     @State private var renaming = false
     @State private var newName = ""
     @State private var confirmLeave = false
-    @State private var linksOn = 0
+    @State private var linkOn = false
+    @State private var linkFailed = false
 
     /// A link to this group, shared at once. Anyone with it can ask; nobody gets in without being added.
     private func shareLink(_ group: PrivateChatStore.Group) {
         Task {
-            guard let link = try? await store.makeInvite(group: group) else { return }
-            linksOn = InviteBook.groupLinks(store.myPubkey, group: group.id).count
-            ShareSheet.present(UIActivityViewController(activityItems: [link.message], applicationActivities: nil))
+            do {
+                let link = try await store.groupLink(group, signer: try makeSigner())
+                linkOn = true
+                ShareSheet.present(UIActivityViewController(activityItems: [link.message(group: group.name.isEmpty ? "Group" : group.name)], applicationActivities: nil))
+            } catch { linkFailed = true }
         }
     }
 
@@ -278,7 +283,8 @@ struct MPGroupInfoView: View {
                 Text("This group is gone.").foregroundColor(palette.secondaryText)
             }
         }
-        .onAppear { linksOn = InviteBook.groupLinks(store.myPubkey, group: groupId).count }
+        .onAppear { linkOn = InviteBook.groupLink(store.myPubkey, group: groupId) != nil }
+        .alert("Couldn't make the link", isPresented: $linkFailed) {} message: { Text("Check your connection and try again.") }
     }
 
     private func content(_ group: PrivateChatStore.Group) -> some View {
@@ -289,7 +295,7 @@ struct MPGroupInfoView: View {
                     MPGroupFaces(store: store, members: Array(members.dropFirst()), size: 40)
                         .frame(width: 70)
                     Text(group.name).font(.system(size: 21, weight: .bold)).foregroundColor(palette.hiText)
-                    Text("\(group.members.count) people · end-to-end encrypted").font(.system(size: 13.5)).foregroundColor(palette.secondaryText)
+                    Text("\(group.members.count == 1 ? "Only you" : "\(group.members.count) people") · end-to-end encrypted").font(.system(size: 13.5)).foregroundColor(palette.secondaryText)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
@@ -333,15 +339,14 @@ struct MPGroupInfoView: View {
                             }
                             .buttonStyle(.plain)
                             Rectangle().fill(palette.rim).frame(height: 1)
-                            if linksOn > 0 {
+                            if linkOn {
                                 Button {
                                     InviteBook.switchOff(store.myPubkey, group: group.id)
-                                    linksOn = 0
+                                    linkOn = false
                                 } label: {
                                     HStack {
-                                        Text("Switch off invite links").font(.system(size: 16)).foregroundColor(palette.hiText)
+                                        Text("Switch off the invite link").font(.system(size: 16)).foregroundColor(palette.hiText)
                                         Spacer()
-                                        Text("\(linksOn) working").font(.system(size: 13)).foregroundColor(palette.secondaryText)
                                     }
                                     .padding(.vertical, 12).contentShape(Rectangle())
                                 }

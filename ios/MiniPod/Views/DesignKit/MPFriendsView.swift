@@ -12,8 +12,8 @@ struct MPFriendsView: View {
     @ObservedObject var store: PrivateChatStore
     let follows: Set<String>
     let blocked: Set<String>
-    let inviteText: String
     @State private var picking = false
+    @State private var sharing = false
     @State private var removing: String?
 
     var body: some View {
@@ -30,7 +30,7 @@ struct MPFriendsView: View {
                             .frame(maxWidth: .infinity, minHeight: 54)
                             .background(Capsule().fill(palette.signal))
                     }
-                    ShareLink(item: inviteText) {
+                    Button { sharing = true } label: {
                         Label("Invite someone new", systemImage: "square.and.arrow.up")
                             .font(.system(size: 16, weight: .semibold)).foregroundColor(palette.text)
                             .frame(maxWidth: .infinity, minHeight: 50)
@@ -64,6 +64,7 @@ struct MPFriendsView: View {
             }
         }
         .task { await store.loadProfiles(list.friends) }
+        .sheet(isPresented: $sharing) { MPShareMeView(pubkey: store.myPubkey).environment(\.mpPalette, palette) }
         .sheet(isPresented: $picking) {
             MPFriendPicker(list: list, store: store, follows: follows, blocked: blocked)
                 .environment(\.mpPalette, palette)

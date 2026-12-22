@@ -643,7 +643,6 @@ struct MPSendToView: View {
     let note: URL
     let seconds: Int
     let choices: [Choice]
-    let inviteText: String
     let onSend: (Target) -> Void
     let onFindSomeone: () -> Void
     let onNewGroup: () -> Void
@@ -707,7 +706,9 @@ struct MPSendToView: View {
                         }
                     }
                     .disabled(makingLink)
-                    .accessibilityHint("They can hear this note and reply")
+                    .accessibilityHint("They join, hear this note and reply")
+                } footer: {
+                    Text("Anyone with the link can listen until they reply, so send it only to who it's for. It ends after 7 days.")
                 }
                 .foregroundColor(palette.hiText)
             }

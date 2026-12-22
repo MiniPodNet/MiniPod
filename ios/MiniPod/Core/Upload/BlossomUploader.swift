@@ -1,4 +1,5 @@
 import Foundation
+import secp256k1
 import CryptoKit
 
 // MARK: - BlossomUploader
@@ -161,7 +162,7 @@ final class BlossomUploader {
     }
 
     /// One signed permission to upload this file; it works on any server.
-    static func authorizationHeader(sha256: String, signer: EventSigner?) async throws -> String? {
+    static func authorizationHeader(sha256: String, signer: EventSigner?, to action: String = "upload") async throws -> String? {
         guard let signer else { return nil }
         let now = Int(Date().timeIntervalSince1970)
         let unsigned = UnsignedEvent(
@@ -169,14 +170,33 @@ final class BlossomUploader {
             created_at: now,
             kind: NostrKind.blossomAuth,
             tags: [
-                ["t", "upload"],
+                ["t", action],
                 ["expiration", String(now + 3600)],
                 ["x", sha256]
             ],
-            content: "Upload voice-message.m4a"
+            content: action == "upload" ? "Upload voice-message.m4a" : "Delete voice note"
         )
         let signed = try await signer.sign(event: unsigned)
         let encoded = try JSONEncoder().encode(signed).base64EncodedString()
         return "Nostr \(encoded)"
+    }
+
+    /// Deletes a private note's file with the one-time key it was stored with. Best effort: a server
+    /// that can't be reached keeps a scrambled file nobody has the key to.
+    static func deletePrivateNote(sha256: String, keyHex: String) async {
+        guard let bytes = try? NIP19.hexToBytes(keyHex), let key = try? secp256k1.Signing.PrivateKey(dataRepresentation: Data(bytes)) else { return }
+        let signer = LocalEventSigner(privateKeyBytes: bytes, publicKeyHex: NIP19.bytesToHex(key.publicKey.xonly.bytes))
+        guard let permission = try? await authorizationHeader(sha256: sha256, signer: signer, to: "delete") else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for server in BlossomServers.privateNotes {
+                guard let url = URL(string: "\(server)/\(sha256)") else { continue }
+                group.addTask {
+                    var request = URLRequest(url: url, timeoutInterval: 10)
+                    request.httpMethod = "DELETE"
+                    request.setValue(permission, forHTTPHeaderField: "Authorization")
+                    _ = try? await URLSession(configuration: .ephemeral).data(for: request)
+                }
+            }
+        }
     }
 }

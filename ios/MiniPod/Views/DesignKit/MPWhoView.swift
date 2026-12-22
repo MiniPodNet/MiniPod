@@ -309,9 +309,7 @@ struct MPWhoView: View {
     }
 
     private func share(_ post: AudioPost) {
-        guard let url = ClipLink.url(for: post, relayHints: settings.activeRelays) else { return }
-        let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        ShareSheet.present(vc)
+        ClipLink.share(post, relayHints: settings.activeRelays)
     }
 
     private func meta(_ post: AudioPost) -> String {

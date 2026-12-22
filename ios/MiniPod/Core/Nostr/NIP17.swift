@@ -189,6 +189,8 @@ enum NIP17 {
         /// Answers an invite link (docs/invites.md): its id. With `join`, it asks to join that group.
         var invite: String? = nil
         var join: String? = nil
+        /// They joined MiniPod from your link: a card in Chats, not a note.
+        var joined = false
         /// The voice note an invite link carried: kept only on this phone, never sent, so it can't be hearted.
         var fromInvite = false
 
@@ -211,6 +213,8 @@ enum NIP17 {
             message.invite = invite.lowercased()
             if let join = rumor.value(InviteLink.joinTag), join.count == 36 { message.join = join.lowercased() }
         }
+        message.joined = message.participants.count == 2 && message.join == nil && rumor.kind == chatMessageKind && rumor.content.isEmpty
+            && rumor.value(InviteLink.joinedTag) == "1"
         return message
     }
 

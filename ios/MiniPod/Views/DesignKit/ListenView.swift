@@ -61,6 +61,7 @@ struct ListenView: View {
     /// A link opened the app: they already know who sent them, so "Did someone invite you?" isn't asked.
     @State private var cameFromLink = false
     @State private var linksReady = false
+    @State private var showShareMe = false
     /// First open after installing: "Did someone invite you?"
     @State private var askInvite = false
     @State private var pastedLink: AppLink?
@@ -349,7 +350,8 @@ struct ListenView: View {
             selectedGroup = nil
             listenMode = nil
             linksReady = true
-            if let link = pendingLink { pendingLink = nil; openLink(link) }
+            if let link = pendingLink { pendingLink = nil; openLink(link) } else if let kept = InviteBook.pending.flatMap({ AppLink(url: $0) }) { openLink(kept) }
+            Task { await InviteBook.tidy(pubkey) }
             openChatsFromAlert()
             async let privateLoop: Void = keepPrivateNotesFresh()
             await notifications.observe(pubkey: pubkey, relayPool: relayPool)
@@ -531,7 +533,7 @@ struct ListenView: View {
             .environment(\.mpPalette, palette)
         }
         .sheet(item: $sendToNote, onDismiss: {}) { note in
-            MPSendToView(note: note.url, seconds: note.seconds, choices: sendToChoices, inviteText: inviteText,
+            MPSendToView(note: note.url, seconds: note.seconds, choices: sendToChoices,
                          onSend: { target in
                              sentFromSheet = note.id
                              sendToNote = nil
@@ -548,7 +550,7 @@ struct ListenView: View {
         }
         .sheet(isPresented: $showFriends) {
             MPFriendsView(list: friendList, store: privateChats, follows: contactList.followedPubkeys,
-                          blocked: blockList.blockedPubkeys, inviteText: inviteText)
+                          blocked: blockList.blockedPubkeys)
                 .environment(\.mpPalette, palette)
                 .environmentObject(toastStore)
         }
@@ -560,7 +562,7 @@ struct ListenView: View {
         }
         .sheet(item: $groupInfo) { ref in
             MPGroupInfoView(store: privateChats, groupId: ref.id, follows: contactList.followedPubkeys,
-                            blocked: blockList.blockedPubkeys, onShare: shareEarlierNotes) {
+                            blocked: blockList.blockedPubkeys, makeSigner: { try keyManager.makePrivateSigner() }, onShare: shareEarlierNotes) {
                 // After leaving, back to the list of groups.
                 backToList()
             }
@@ -639,19 +641,20 @@ struct ListenView: View {
                              onGetStarted: {
                                  linkInvite = nil
                                  actOnInvite = true
-                                 pendingLink = .invite(link: item.link.url?.absoluteString ?? "")
+                                 pendingLink = .invite(item.link)
                                  DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { signIn {} }
                              })
                 .environment(\.mpPalette, palette)
                 .onAppear { if keyManager.isLoggedIn { privateChats.openInvite(item.link) } }
         }
+        .sheet(isPresented: $showShareMe) { MPShareMeView(pubkey: keyManager.publicKeyHex).environment(\.mpPalette, palette) }
         .sheet(isPresented: $askInvite, onDismiss: finishInviteQuestion) {
             MPInvitePasteView { pastedLink = $0 }
                 .environment(\.mpPalette, palette)
         }
         .sheet(isPresented: $showLogin, onDismiss: finishSignIn) {
             MPSignInView(relayPool: relayPool, suggestions: suggestedPeople, invitedBy: invitedBy,
-                         followOnJoin: [MiniPicksConfig.ownerPubkey, invitedBy, linkAuthor?.pubkey].compactMap { $0 })
+                         followOnJoin: [MiniPicksConfig.ownerPubkey, invitedBy, linkAuthor?.pubkey].compactMap { $0 }, onCreated: { [link = pendingLink] in joined(from: link) })
                 .environmentObject(keyManager)
                 .environmentObject(contactList)
                 .environmentObject(toastStore)
@@ -775,6 +778,11 @@ struct ListenView: View {
                              onSignIn: { showLogin = true },
                              onPosted: {
                                  showRecord = false; tab = "listen"
+                                 // A new person's first clip: nobody follows them yet, so next is sending it to family.
+                                 if InviteBook.newAccount == keyManager.publicKeyHex {
+                                     InviteBook.newAccount = nil
+                                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { showShareMe = true }
+                                 }
                                  // Only if what went out is still that draft, not something recorded over it.
                                  if let d = postingDraft, abs(recordVM.finalDuration - d.duration) < 0.5 { draftStore.posted(d) }
                                  postingDraft = nil
@@ -1331,6 +1339,7 @@ struct ListenView: View {
             default:
                 Text("Nothing here yet").font(MPFont.cardTitle).foregroundColor(palette.text)
                 retryButton
+                if keyManager.isLoggedIn { shareMeButton }
             }
         }
         .frame(maxWidth: .infinity)
@@ -1494,16 +1503,14 @@ struct ListenView: View {
             MPMenuItem(id: "share", title: "Share", systemImage: "square.and.arrow.up") { menuPost = nil; share(post) },
             MPMenuItem(id: "video", title: "Share as video", systemImage: "play.rectangle") {
                 menuPost = nil
-                ClipVideoShare.shared.share(post, link: ClipLink.url(for: post, relayHints: settings.activeRelays)) {
-                    toastStore.show("Couldn't make the video. Try again.", type: .error)
+                Task {
+                    let link = await ClipLink.short(for: post, relayHints: settings.activeRelays)
+                    ClipVideoShare.shared.share(post, link: link) { toastStore.show("Couldn't make the video. Try again.", type: .error) }
                 }
             },
             MPMenuItem(id: "copy", title: "Copy link", systemImage: "link") {
                 menuPost = nil
-                if let url = ClipLink.url(for: post, relayHints: settings.activeRelays) {
-                    UIPasteboard.general.url = url
-                    toastStore.show("Link copied", type: .success)
-                }
+                ClipLink.copy(post, relayHints: settings.activeRelays) { toastStore.show("Link copied", type: .success) }
             },
             MPMenuItem(id: "hide", title: "Not interested", systemImage: "eye.slash") {
                 menuPost = nil
@@ -1581,10 +1588,6 @@ struct ListenView: View {
         askAboutNotificationsOnce()
     }
 
-    private var inviteText: String {
-        "Send me voice notes on MiniPod: https://minipod.net/u/\(keyManager.publicKeyNpub)"
-    }
-
     private var showsListenLayer: Bool { tab == "listen" || (tab == "chats" && listenMode != nil) }
     private var chatsUnheard: Int { keyManager.isLoggedIn ? privateUnheard + groupUnheard + newFriendsClips.count : 0 }
 
@@ -1638,8 +1641,24 @@ struct ListenView: View {
                 feedVM.goQuiet()
                 signIn {}
             }
-        case .invite(let text):
-            guard let url = URL(string: text), let invite = InviteLink(url: url) else { return }
+        case .short(let short):
+            // Kept until there's an account, in case MiniPod is closed before that.
+            if short.isPrivate { InviteBook.pending = short.url }
+            if short.kind != .clip { feedVM.goQuiet() }
+            Task {
+                do {
+                    switch short.kind {
+                    case .clip: openLink(.clip(id: try await ShortLinks.openClip(short.code)))
+                    case .person: openLink(.person(pubkey: try await ShortLinks.openPerson(short.code)))
+                    case .note, .group: openLink(.invite(try await ShortLinks.open(short)))
+                    }
+                } catch {
+                    if case ShortLinks.Trouble.offline = error {} else { InviteBook.pending = nil }
+                    toastStore.show(error.localizedDescription, type: .error)
+                }
+            }
+        case .invite(let invite):
+            if keyManager.isLoggedIn { InviteBook.pending = nil }
             // They tapped Reply or Join, then made a profile: do it now.
             if keyManager.isLoggedIn, actOnInvite { actOnInvite = false; act(on: invite); return }
             feedVM.goQuiet()
@@ -1687,8 +1706,32 @@ struct ListenView: View {
     /// Who sent the invite that is waiting for this person to sign in.
     private var invitedBy: String? {
         if case .person(let pubkey)? = pendingLink { return pubkey }
-        if case .invite(let text)? = pendingLink, let url = URL(string: text) { return InviteLink(url: url)?.from }
+        if case .invite(let invite)? = pendingLink { return invite.from }
         return nil
+    }
+
+    /// A new account was just made from someone's link: they hear about it (asking to join a group says
+    /// it already), and their latest clip comes first on Home.
+    private func joined(from link: AppLink?) {
+        var inviter: String?, note: String?, tell = true
+        switch link {
+        case .person(let pubkey)?: inviter = pubkey
+        case .invite(let invite)?: inviter = invite.from; note = invite.id; tell = invite.group == nil
+        default: break
+        }
+        guard let inviter else { return }
+        if tell, let signer = try? keyManager.makePrivateSigner() {
+            Task { await privateChats.tellInviter(inviter, invite: note, signer: signer) }
+        }
+        Task {
+            guard let post = await FeedService(relayPool: relayPool).fetchUserPosts(pubkey: inviter, limit: 5).first else { return }
+            // Making the account loads the feed again: after that, or it would be replaced.
+            for _ in 0..<20 {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                if feedVM.firstLoadDone, !feedVM.posts.isEmpty { break }
+            }
+            feedVM.placeOnTop(post)
+        }
     }
 
     /// Reply: their note waits in your chat with them. Join: asks them to add you.
@@ -1717,14 +1760,14 @@ struct ListenView: View {
     private func sendAsLink(_ note: PendingNote) async {
         do {
             let signer = try keyManager.makePrivateSigner()
-            let servers = await BlossomServers.list(for: signer.publicKey, relayPool: relayPool)
-            let link = try await privateChats.makeInvite(note: (note.url, note.seconds), signer: signer, blossomServers: servers)
-            let sheet = UIActivityViewController(activityItems: [link.message], applicationActivities: nil)
-            sheet.completionWithItemsHandler = { _, completed, _, _ in
-                guard completed else { return }
+            let link = try await privateChats.makeNoteLink(note.url, seconds: note.seconds, signer: signer)
+            let sheet = UIActivityViewController(activityItems: [link.message()], applicationActivities: nil)
+            sheet.completionWithItemsHandler = { activity, completed, _, _ in
+                // Closed without sending it anywhere: nobody has the link, so it's taken back.
+                guard completed else { if activity == nil { InviteBook.stop(signer.publicKey, id: link.id) }; return }
                 sentFromSheet = note.id
                 sendToNote = nil
-                toastStore.show("Link sent. They can hear your note and reply.", type: .success)
+                toastStore.show("Link shared. They join, hear your note and reply.", type: .success)
             }
             ShareSheet.present(sheet)
         } catch {
@@ -1978,13 +2021,16 @@ struct ListenView: View {
         let groups = privateChats.groups(follows: follows, blocked: blocked)
         let invites = privateChats.groupInvites(follows: follows, blocked: blocked)
         let waiting = privateChats.requests(follows: follows, blocked: blocked).count
+        let joinedPeople = privateChats.joinedFromLinks(blocked: blocked)
+        let noteLinks = InviteBook.waitingNotes(privateChats.myPubkey)
         let rows: [(id: String, date: Int, group: PrivateChatStore.Group?, chat: PrivateChatStore.Conversation?)] =
             (groups.map { (id: "g" + $0.id, date: $0.latest?.createdAt ?? 0, group: Optional($0), chat: nil) }
              + chats.map { (id: "p" + $0.peer, date: $0.latest.createdAt, group: nil, chat: Optional($0)) })
             .sorted { $0.date > $1.date }
         return VStack(alignment: .leading, spacing: 0) {
             friendsClipsRow
-            if rows.isEmpty && invites.isEmpty && waiting == 0 && privateChats.joinRequests(blocked: blocked).isEmpty {
+            if rows.isEmpty && invites.isEmpty && waiting == 0 && privateChats.joinRequests(blocked: blocked).isEmpty
+                && joinedPeople.isEmpty && noteLinks.isEmpty {
                 // "No chats" only once the inbox was really read.
                 if privateChats.isLoading && !privateChats.hasChecked {
                     checking
@@ -2030,6 +2076,8 @@ struct ListenView: View {
                 ForEach(privateChats.joinRequests(blocked: blocked), id: \.message.id) { request in
                     joinRequestCard(request.message, group: request.group)
                 }
+                ForEach(joinedPeople, id: \.id) { joinedCard($0) }
+                ForEach(noteLinks) { noteLinkRow($0) }
                 ForEach(privateChats.waitingToJoin(blocked: blocked), id: \.id) { item in
                     listRow(face: AnyView(groupIcon(size: 46)), title: item.asked.name,
                             summary: "Asked to join · \(firstName(item.asked.from)) will add you", time: "", unheard: false, isGroup: true) {}
@@ -2068,7 +2116,7 @@ struct ListenView: View {
                         let unheard = privateChats.mutedGroups.contains(group.id) ? 0 : group.messages.filter(privateChats.isUnheard).count
                         let last = group.latest.map { "\(firstName($0.sender)): \($0.isVoiceNote ? "voice note" : ($0.text ?? ""))" } ?? "No notes yet"
                         listRow(face: AnyView(groupIcon(size: 46)),
-                                title: group.name, summary: "\(group.members.count) people · \(last)", time: group.latest?.age ?? "",
+                                title: group.name, summary: "\(group.members.count == 1 ? "Only you" : "\(group.members.count) people") · \(last)", time: group.latest?.age ?? "",
                                 unheard: unheard > 0, isGroup: true) { openGroup(group.id) }
                     } else if let chat = row.chat {
                         let unheard = privateChats.mutedPeers.contains(chat.peer) ? 0 : chat.messages.filter(privateChats.isUnheard).count
@@ -2128,6 +2176,82 @@ struct ListenView: View {
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(palette.rim, lineWidth: 1))
         .padding(.bottom, 6)
         .task { await privateChats.loadProfiles([message.sender]) }
+    }
+
+    /// "Amina joined from your link": the quickest moment to say hello or make them a friend.
+    private func joinedCard(_ message: NIP17.Message) -> some View {
+        let person = message.sender
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                MPAvatar(name: privateChats.name(for: person), imageURL: privateChats.avatar(for: person), size: 42)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(privateChats.name(for: person)).font(.system(size: 16, weight: .semibold)).foregroundColor(palette.hiText).lineLimit(1)
+                    Text("Joined from your link").font(.system(size: 13.5)).foregroundColor(palette.secondaryText)
+                }
+                Spacer(minLength: 0)
+                Button { privateChats.doneWithJoin(message.id) } label: {
+                    Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundColor(palette.secondaryText)
+                        .frame(width: 40, height: 40).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Dismiss")
+            }
+            HStack(spacing: 8) {
+                Button("Say hello") {
+                    privateChats.doneWithJoin(message.id)
+                    privateChats.acceptPerson(person)
+                    openPrivateChat(person)
+                }
+                .font(.system(size: 14, weight: .semibold)).foregroundColor(palette.onSignal)
+                .padding(.horizontal, 16).frame(height: 34).background(Capsule().fill(palette.signal))
+                if !friendList.friends.contains(person) {
+                    Button("Add to Friends") {
+                        Task {
+                            do {
+                                try await friendList.add([person])
+                                privateChats.acceptPerson(person)
+                                toastStore.show("Added to Friends", type: .success)
+                            } catch { toastStore.show(error.localizedDescription, type: .error) }
+                        }
+                    }
+                    .font(.system(size: 14, weight: .semibold)).foregroundColor(palette.text)
+                    .padding(.horizontal, 16).frame(height: 34).background(Capsule().fill(palette.idleButton.opacity(0.25)))
+                }
+            }
+            .padding(.leading, 54)
+        }
+        .buttonStyle(.plain)
+        .padding(12)
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(palette.rim, lineWidth: 1))
+        .padding(.bottom, 6)
+        .task { await privateChats.loadProfiles([person]) }
+    }
+
+    /// A voice note sent as a link that nobody has answered yet.
+    private func noteLinkRow(_ link: InviteBook.Made) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "link").font(.system(size: 16, weight: .semibold)).foregroundColor(palette.signal)
+                .frame(width: 42, height: 42).background(Circle().fill(palette.signal.opacity(0.14)))
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Voice note link · \(MPRecordView.clock(TimeInterval(link.note?.duration ?? 0)))")
+                    .font(.system(size: 16, weight: .semibold)).foregroundColor(palette.hiText).lineLimit(1)
+                Text("No reply yet · ends in \(link.daysLeft) day\(link.daysLeft == 1 ? "" : "s")")
+                    .font(.system(size: 13.5)).foregroundColor(palette.secondaryText).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Menu {
+                Button { ShareSheet.present(UIActivityViewController(activityItems: [link.message()], applicationActivities: nil)) } label: { Label("Share again", systemImage: "square.and.arrow.up") }
+                Button(role: .destructive) {
+                    InviteBook.stop(privateChats.myPubkey, id: link.id)
+                    privateChats.objectWillChange.send()
+                    toastStore.show("Link switched off", type: .success)
+                } label: { Label("Switch off", systemImage: "xmark.circle") }
+            } label: {
+                Text("Manage").font(.system(size: 14, weight: .medium)).foregroundColor(palette.text).frame(minHeight: 44)
+            }
+        }
+        .padding(12)
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(palette.rim, lineWidth: 1))
+        .padding(.bottom, 6)
     }
 
     private func listRow(face: AnyView, title: String, summary: String, time: String, unheard: Bool,
@@ -2191,8 +2315,18 @@ struct ListenView: View {
             }
             .padding(.top, 14)
             newGroupButton(big: true).padding(.top, 18)
+            shareMeButton.padding(.top, 6)
         }
         .padding(.horizontal, 12).padding(.top, 24)
+    }
+
+    private var shareMeButton: some View {
+        Button { showShareMe = true } label: {
+            Label("Share with family", systemImage: "square.and.arrow.up")
+                .font(.system(size: 15.5, weight: .semibold)).foregroundColor(palette.text)
+                .padding(.horizontal, 20).frame(height: 46).mpGlassCapsule()
+        }
+        .buttonStyle(.plain)
     }
 
     /// Starts a group with just a name: no note to record first, people can come later.
@@ -2877,9 +3011,7 @@ struct ListenView: View {
     }
 
     private func share(_ post: AudioPost) {
-        guard let url = ClipLink.url(for: post, relayHints: settings.activeRelays) else { return }
-        let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        ShareSheet.present(vc)
+        ClipLink.share(post, relayHints: settings.activeRelays)
     }
 }
 

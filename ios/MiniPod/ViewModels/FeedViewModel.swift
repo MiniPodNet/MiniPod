@@ -1305,6 +1305,18 @@ final class FeedViewModel: ObservableObject {
 
     // MARK: - Preview Post (for profile saved/repost tabs)
 
+    /// Puts a clip first without playing it.
+    @MainActor
+    func placeOnTop(_ post: AudioPost) {
+        guard !posts.contains(where: { $0.id == post.id }) else { return }
+        let playing = currentPost?.id
+        onTop.insert(post.id)
+        placed[post.id] = max(Date().timeIntervalSince1970, posts.map(placeOf).max() ?? 0) + 1
+        posts.insert(post, at: 0)
+        currentIndex = posts.firstIndex { $0.id == playing } ?? 0
+        Task { await loadEngagementForPosts(withIds: [post.id]) }
+    }
+
     @MainActor
     func insertPreviewPost(_ post: AudioPost) {
         if !posts.contains(where: { $0.id == post.id }) {

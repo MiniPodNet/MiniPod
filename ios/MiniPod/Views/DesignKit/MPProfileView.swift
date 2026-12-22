@@ -183,10 +183,7 @@ struct MPProfileView: View {
             onPause: { audioPlayer.pause() },
             onShare: share,
             onCopyLink: { post in
-                if let url = ClipLink.url(for: post, relayHints: settings.activeRelays) {
-                    UIPasteboard.general.url = url
-                    toastStore.show("Link copied", type: .success)
-                }
+                ClipLink.copy(post, relayHints: settings.activeRelays) { toastStore.show("Link copied", type: .success) }
             },
             onDelete: delete,
             onRepliesChanged: { countsToken += 1 }
@@ -194,9 +191,7 @@ struct MPProfileView: View {
     }
 
     private func share(_ post: AudioPost) {
-        guard let url = ClipLink.url(for: post, relayHints: settings.activeRelays) else { return }
-        let vc = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        ShareSheet.present(vc)
+        ClipLink.share(post, relayHints: settings.activeRelays)
     }
 
     private func loadCounts() async {

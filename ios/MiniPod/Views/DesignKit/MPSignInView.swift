@@ -25,6 +25,8 @@ struct MPSignInView: View {
     /// Suggested to a new account (MiniPicks, and whoever's link brought them): shown ticked on the
     /// create screen, and followed only if still ticked when they tap Create. Nothing is published unseen.
     var followOnJoin: [String] = []
+    /// A new account was just made here (not a sign-in).
+    var onCreated: () -> Void = {}
     @State private var notFollowing: Set<String> = []
     @State private var inviter: UserProfile?
     @EnvironmentObject private var keyManager: KeyManager
@@ -158,7 +160,7 @@ struct MPSignInView: View {
             }
             secondary("I already use Nostr", icon: "key") { go(.signIn) }
 
-            Text("By continuing you agree to the Terms. Clips you post for everyone are public on Nostr. Friends clips, groups and chats are end-to-end encrypted.")
+            Text((invitedBy == nil ? "" : "\(inviterName ?? "The person who invited you") will see that you joined. ") + "By continuing you agree to the Terms. Clips you post for everyone are public on Nostr. Friends clips, groups and chats are end-to-end encrypted.")
                 .font(.system(size: 12.5)).foregroundColor(palette.secondaryText).multilineTextAlignment(.center)
                 .padding(.top, 10)
             HStack(spacing: 18) {
@@ -482,6 +484,8 @@ struct MPSignInView: View {
         do {
             let nsec = try keyManager.generateNewKeypair().nsec
             try keyManager.loginWithGeneratedNsec(nsec)
+            InviteBook.newAccount = keyManager.publicKeyHex
+            onCreated()
             let chosen = joinPeople.map(\.pubkey).filter { !notFollowing.contains($0) }
             contactList.follow(chosen, isNew: true)   // with nothing ticked, publishes nothing
             let newName = trimmedName
@@ -691,6 +695,8 @@ struct MPInvitePasteView: View {
             Spacer()
             MPPasteControl(fill: UIColor(palette.accent), text: UIColor(palette.onAccent)) { text in
                 guard let link = text.flatMap({ AppLink(in: $0) }) else { wrong = true; return }
+                // It may hold the key to a private note, so it doesn't stay on the clipboard.
+                UIPasteboard.general.items = []
                 onLink(link)
                 dismiss()
             }

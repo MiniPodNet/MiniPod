@@ -102,7 +102,7 @@ final class PrivateChatStore: ObservableObject {
 
     /// One-to-one chats only (groups come separately), newest first, blocked people left out.
     func conversations(follows: Set<String>, blocked: Set<String>) -> [Conversation] {
-        Dictionary(grouping: messages.filter { !isFriendsClip($0) && !isPick($0) && $0.participants.count == 2 && $0.groupId == nil && $0.join == nil && $0.participants.contains(myPubkey) }) {
+        Dictionary(grouping: messages.filter { !isFriendsClip($0) && !isPick($0) && $0.participants.count == 2 && $0.groupId == nil && $0.join == nil && !$0.joined && $0.participants.contains(myPubkey) }) {
             $0.participants.first { $0 != myPubkey } ?? ""
         }
         .filter { !$0.key.isEmpty && !blocked.contains($0.key) }
@@ -271,11 +271,14 @@ final class PrivateChatStore: ObservableObject {
     }
 
     /// Someone answered a link you made: they're no longer a stranger, and the note from the link
-    /// joins your chat with them. Only links still working count (7 days).
+    /// joins your chat with them. Only links still working count (7 days). A note's link is for one
+    /// person, so their first reply also ends it.
     private func answeredInvites(_ found: [NIP17.Message]) {
         var changed = false
-        for m in found where m.join == nil && m.sender != myPubkey && !accepted.contains(m.sender) {
+        for m in found where m.join == nil && m.sender != myPubkey {
             guard let id = m.invite, let mine = InviteBook.working(myPubkey, id: id), mine.group == nil else { continue }
+            if !m.joined { InviteBook.stop(myPubkey, id: id, answered: true) }
+            if accepted.contains(m.sender) { continue }
             accepted.insert(m.sender)
             if let note = mine.note { keep(LinkNote(id: "link-\(id)-\(m.sender.prefix(8))", from: myPubkey, to: m.sender, at: mine.createdAt, note: note)) }
             changed = true
@@ -299,7 +302,7 @@ final class PrivateChatStore: ObservableObject {
     /// The id of the link to name in the first note back to someone whose link brought you here.
     func inviteToAnswer(_ peer: String) -> String? {
         guard let link = messages.first(where: { $0.fromInvite && $0.sender == peer }),
-              !messages.contains(where: { $0.sender == myPubkey && $0.participants.contains(peer) && !$0.fromInvite }) else { return nil }
+              !messages.contains(where: { $0.sender == myPubkey && $0.participants.contains(peer) && !$0.fromInvite && !$0.joined }) else { return nil }
         return link.id.split(separator: "-").dropFirst().first.map(String.init)
     }
 
@@ -329,6 +332,31 @@ final class PrivateChatStore: ObservableObject {
         }
     }
 
+    /// People who joined MiniPod from a link of yours, newest first. A few at most: your own link is
+    /// public, so strangers could send these too.
+    func joinedFromLinks(blocked: Set<String>) -> [NIP17.Message] {
+        let now = Int(Date().timeIntervalSince1970)
+        var seen = Set<String>()
+        return Array(messages.filter {
+            $0.joined && $0.sender != myPubkey && !doneJoins.contains($0.id) && !blocked.contains($0.sender)
+                && now - $0.createdAt < 30 * 86400 && seen.insert($0.sender).inserted
+        }.prefix(3))
+    }
+
+    /// Says yes to someone: their notes come to Chats, not Requests.
+    func acceptPerson(_ pubkey: String) {
+        accepted.insert(pubkey)
+        persist()
+    }
+
+    /// A new account made from someone's link lets that person know.
+    func tellInviter(_ inviter: String, invite: String?, signer: PrivateSigner) async {
+        for _ in 0..<3 {
+            if let service, await service.sendJoined(to: inviter, invite: invite, signer: signer) { return }
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+        }
+    }
+
     func doneWithJoin(_ id: String) {
         doneJoins.insert(id)
         persist()
@@ -342,7 +370,6 @@ final class PrivateChatStore: ObservableObject {
             .map { ($0.key, $0.value) }.sorted { $0.asked.at > $1.asked.at }
     }
 
-    /// Makes a link: uploads the note (scrambled) if there is one, and remembers the link here.
     /// The link's voice note, downloaded and unscrambled into a file to play.
     func linkAudio(_ link: InviteLink) async throws -> URL {
         guard let note = link.note, let service else { throw NIP17.FileError.badKey }
@@ -352,16 +379,34 @@ final class PrivateChatStore: ObservableObject {
         return url
     }
 
-    func makeInvite(note: (url: URL, seconds: Int)? = nil, group: Group? = nil, signer: PrivateSigner? = nil, blossomServers: [String] = []) async throws -> InviteLink {
-        var link = InviteLink(from: myPubkey, id: NIP19.bytesToHex((0..<8).map { _ in UInt8.random(in: 0...255) }))
-        if let group { link.group = InviteLink.Group(id: UUID().uuidString.lowercased(), name: group.name.isEmpty ? "Group" : group.name) }
-        if let note {
-            guard let service, let signer else { throw PrivateMessageService.SendError.uploadFailed }
-            let up = try await service.uploadForInvite(try Data(contentsOf: note.url), signer: signer, blossomServers: blossomServers)
-            link.note = InviteLink.Note(sha256: up.sha256, keyHex: up.keyHex, nonceHex: up.nonceHex, duration: note.seconds, origin: up.origin)
+    /// A link that carries this voice note, for one person not on MiniPod yet. The note goes up scrambled.
+    func makeNoteLink(_ audio: URL, seconds: Int, signer: PrivateSigner) async throws -> InviteBook.Made {
+        guard let service else { throw PrivateMessageService.SendError.uploadFailed }
+        let up = try await service.uploadForInvite(try Data(contentsOf: audio), signer: signer)
+        let note = InviteLink.Note(sha256: up.note.sha256, keyHex: up.note.keyHex, nonceHex: up.note.nonceHex, duration: seconds, origin: up.note.origin)
+        do { return try await makeLink(InviteLink(from: myPubkey, id: Self.linkId(), note: note), group: nil, fileKey: up.fileKey, signer: signer) } catch {
+            await BlossomUploader.deletePrivateNote(sha256: note.sha256, keyHex: up.fileKey)
+            throw error
         }
-        InviteBook.add(InviteBook.Made(id: link.id, group: group?.id, ref: link.group?.id, createdAt: Int(Date().timeIntervalSince1970), note: link.note), myPubkey)
-        return link
+    }
+
+    /// The group's link: the one it has, or a new one.
+    func groupLink(_ group: Group, signer: PrivateSigner) async throws -> InviteBook.Made {
+        if let there = InviteBook.groupLink(myPubkey, group: group.id) { return there }
+        let inside = InviteLink.Group(id: UUID().uuidString.lowercased(), name: group.name.isEmpty ? "Group" : group.name)
+        return try await makeLink(InviteLink(from: myPubkey, id: Self.linkId(), group: inside), group: group.id, fileKey: nil, signer: signer)
+    }
+
+    private static func linkId() -> String { NIP19.bytesToHex((0..<8).map { _ in UInt8.random(in: 0...255) }) }
+    private func makeLink(_ invite: InviteLink, group: String?, fileKey: String?, signer: PrivateSigner) async throws -> InviteBook.Made {
+        // The signer's own account, even if another one is chosen while this waits.
+        let me = signer.publicKey
+        guard me == invite.from else { throw ShortLinks.Trouble.offline }
+        let made = try await ShortLinks.make(invite, signer: signer)
+        let kept = InviteBook.Made(id: invite.id, group: group, ref: invite.group?.id, createdAt: Int(Date().timeIntervalSince1970), note: invite.note,
+                                   url: made.link.url.absoluteString, code: made.link.code, offKey: made.off, fileKey: fileKey)
+        InviteBook.add(kept, me)
+        return kept
     }
 
     private func loadProfiles() async {
