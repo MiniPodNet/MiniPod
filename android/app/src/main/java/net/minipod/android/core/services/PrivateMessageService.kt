@@ -209,12 +209,12 @@ class PrivateMessageService(
     }
 
     /** Encrypts, then uploads. The servers only ever see scrambled bytes. */
-    private suspend fun encryptAndUpload(audio: ByteArray, signer: PrivateSigner): Pair<Nip17.EncryptedFile, List<String>> {
+    private suspend fun encryptAndUpload(audio: ByteArray, signer: PrivateSigner, oneTimeKey: ByteArray? = null): Pair<Nip17.EncryptedFile, List<String>> {
         val file = withContext(Dispatchers.Default) { Nip17.encryptFile(audio) }
         val temp = File(cacheDir, "pn-${System.nanoTime()}.bin")
         val urls = try {
             withContext(Dispatchers.IO) { temp.writeBytes(file.data) }
-            runCatching { uploader.uploadPrivateNote(temp, signer) }.getOrDefault(emptyList())
+            runCatching { uploader.uploadPrivateNote(temp, signer, oneTimeKey) }.getOrDefault(emptyList())
         } finally {
             temp.delete()
         }
@@ -224,12 +224,26 @@ class PrivateMessageService(
 
     // ── Invite links ──
 
-    /** Scrambles a note for an invite link and stores it on the usual private-note servers. */
-    suspend fun uploadForInvite(audio: ByteArray, durationSeconds: Int, signer: PrivateSigner): net.minipod.android.core.InviteLink.Note {
-        val (file, urls) = encryptAndUpload(audio, signer)
+    /**
+     * Scrambles a note for an invite link and stores it on the usual private-note servers. Also returns
+     * the one-time key it was stored with, which can delete it.
+     */
+    suspend fun uploadForInvite(audio: ByteArray, durationSeconds: Int, signer: PrivateSigner): Pair<net.minipod.android.core.InviteLink.Note, String> {
+        val key = net.minipod.android.core.nostr.Secp256k1Keys.randomPrivkey()
+        val (file, urls) = encryptAndUpload(audio, signer, key)
         val u = android.net.Uri.parse(urls[0])
         val origin = "https://" + (u.host ?: throw SendError.UploadFailed) + (if (u.port > 0) ":${u.port}" else "")
-        return net.minipod.android.core.InviteLink.Note(file.sha256, file.keyHex, file.nonceHex, durationSeconds, origin)
+        return net.minipod.android.core.InviteLink.Note(file.sha256, file.keyHex, file.nonceHex, durationSeconds, origin) to
+            net.minipod.android.core.nostr.nips.Nip19.bytesToHex(key)
+    }
+
+    suspend fun deleteInviteFile(note: net.minipod.android.core.InviteLink.Note, fileKey: String) = uploader.deletePrivateNote(note.sha256, fileKey)
+
+    /** Tells whoever's link brought you that you've joined. Only sent right after making an account. */
+    suspend fun sendJoined(inviter: String, invite: String?, signer: PrivateSigner): Boolean {
+        val tags = listOfNotNull(listOf("p", inviter), invite?.let { listOf(net.minipod.android.core.InviteLink.INVITE_TAG, it) },
+            listOf(net.minipod.android.core.InviteLink.JOINED_TAG, "1"))
+        return sendInRoom(Rumor(signer.publicKeyHex, Nip17.CHAT_MESSAGE_KIND, tags, ""), listOf(inviter), signer)
     }
 
     /** Asks the person who made a link to add you to their group: one empty note with the link's id. */

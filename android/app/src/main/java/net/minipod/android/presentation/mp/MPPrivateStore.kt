@@ -116,12 +116,13 @@ class PrivateChatStore(
         messages = emptyList(); hearts = emptyMap(); chatZaps = emptyMap(); lastFetch = null; lastRefresh = 0L
         hasChecked = false; couldNotCheck = false; myMarmotHearts = emptyMap(); marmotFor = ""
         load()
+        tidyLinks()
     }
 
     // ── Chats ──
 
     fun conversations(blocked: Set<String>): List<Conversation> =
-        messages.filter { it.join == null && !isFriendsClip(it) && it.participants.size == 2 && it.groupId == null && myPubkey in it.participants }
+        messages.filter { it.join == null && !it.joined && !isFriendsClip(it) && it.participants.size == 2 && it.groupId == null && myPubkey in it.participants }
             .groupBy { m -> m.participants.firstOrNull { it != myPubkey } ?: "" }
             .filter { (peer, _) -> peer.isNotEmpty() && peer !in blocked }
             .map { (peer, list) -> Conversation(peer, list.sortedByDescending { it.createdAt }) }
@@ -484,13 +485,16 @@ class PrivateChatStore(
     }
 
     /** Someone answered a link you made: they're no longer a stranger, and the note from the link
-     *  joins your chat with them. Only links still working count (7 days). */
+     *  joins your chat with them. Only links still working count (7 days). A note's link is for one
+     *  person, so their first reply also ends it. */
     private fun answeredInvites(found: List<Nip17.Message>) {
         var changed = false
         for (m in found) {
-            if (m.join != null || m.sender == myPubkey || m.sender in accepted) continue
+            if (m.join != null || m.sender == myPubkey) continue
             val mine = m.invite?.let { invites.working(myPubkey, it) } ?: continue
             if (mine.group != null) continue
+            if (!m.joined) stopLink(mine.id, answered = true)
+            if (m.sender in accepted) continue
             accepted = accepted + m.sender
             mine.note?.let { keep(LinkNote("link-${mine.id}-${m.sender.take(8)}", myPubkey, m.sender, mine.createdAt, it)) }
             changed = true
@@ -515,7 +519,7 @@ class PrivateChatStore(
     /** The id of the link to name in the first note back to someone whose link brought you here. */
     fun inviteToAnswer(peer: String): String? {
         val link = messages.firstOrNull { it.fromInvite && it.sender == peer } ?: return null
-        if (messages.any { it.sender == myPubkey && peer in it.participants && !it.fromInvite }) return null
+        if (messages.any { it.sender == myPubkey && peer in it.participants && !it.fromInvite && !it.joined }) return null
         return link.id.split("-").getOrNull(1)
     }
 
@@ -547,6 +551,23 @@ class PrivateChatStore(
         }
     }
 
+    /** People who joined MiniPod from a link of yours, newest first. A few at most: your own link is
+     *  public, so strangers could send these too. */
+    fun joinedFromLinks(blocked: Set<String>): List<Nip17.Message> =
+        messages.filter { it.joined && it.sender != myPubkey && it.id !in doneJoins && it.sender !in blocked && now - it.createdAt < 30 * 86400L }
+            .distinctBy { it.sender }.take(3)
+
+    /** Says yes to someone: their notes come to Chats, not Requests. */
+    fun acceptPerson(pubkey: String) { accepted = accepted + pubkey; persist() }
+
+    /** A new account made from someone's link lets that person know. */
+    suspend fun tellInviter(inviter: String, invite: String?, signer: PrivateSigner) {
+        repeat(3) {
+            if (runCatching { service.sendJoined(inviter, invite, signer) }.getOrDefault(false)) return
+            kotlinx.coroutines.delay(4_000)
+        }
+    }
+
     fun doneWithJoin(id: String) { doneJoins = doneJoins + id; persist() }
 
     /** Groups you asked to join and aren't in yet (for 7 days). */
@@ -567,18 +588,59 @@ class PrivateChatStore(
         return f
     }
 
-    /** Makes a link: uploads the note (scrambled) if there is one, and remembers the link here. */
-    suspend fun makeInvite(note: Pair<File, Int>? = null, group: Group? = null, signer: PrivateSigner? = null): net.minipod.android.core.InviteLink {
-        val owner = myPubkey
-        val id = net.minipod.android.core.InviteLink.newId()
-        val ref = group?.let { net.minipod.android.core.InviteLink.Group(net.minipod.android.core.InviteLink.newGroupRef(), it.name.ifEmpty { "Group" }) }
-        val uploaded = note?.let { (file, seconds) ->
-            if (signer == null || signer.publicKeyHex != owner) throw PrivateMessageService.SendError.UploadFailed
-            service.uploadForInvite(file.readBytes(), seconds, signer)
+    /** Changes when a link is made or ends, so lists of them show again. */
+    private var linksChanged by mutableStateOf(0)
+
+    /** A link that carries this voice note, for one person not on MiniPod yet. The note goes up scrambled. */
+    suspend fun makeNoteLink(audio: File, seconds: Int, signer: PrivateSigner): net.minipod.android.core.InviteBook.Made {
+        val (note, fileKey) = service.uploadForInvite(audio.readBytes(), seconds, signer)
+        return try {
+            makeLink(net.minipod.android.core.InviteLink(signer.publicKeyHex, net.minipod.android.core.InviteLink.newId(), note = note), null, fileKey, signer)
+        } catch (e: Exception) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { service.deleteInviteFile(note, fileKey) }
+            throw e
         }
-        val link = net.minipod.android.core.InviteLink(owner, id, ref, uploaded)
-        invites.add(net.minipod.android.core.InviteBook.Made(id, group?.id, ref?.id, now, note = uploaded), owner)
-        return link
+    }
+
+    /** The group's link: the one it has, or a new one. */
+    suspend fun makeGroupLink(group: Group, signer: PrivateSigner): net.minipod.android.core.InviteBook.Made {
+        invites.groupLink(signer.publicKeyHex, group.id)?.let { return it }
+        val inside = net.minipod.android.core.InviteLink.Group(net.minipod.android.core.InviteLink.newGroupRef(), group.name.ifEmpty { "Group" })
+        return makeLink(net.minipod.android.core.InviteLink(signer.publicKeyHex, net.minipod.android.core.InviteLink.newId(), inside), group.id, null, signer)
+    }
+
+    private suspend fun makeLink(invite: net.minipod.android.core.InviteLink, group: String?, fileKey: String?, signer: PrivateSigner): net.minipod.android.core.InviteBook.Made {
+        // The signer's own account, even if another one is chosen while this waits.
+        val (link, off) = net.minipod.android.core.ShortLinks.make(invite, signer)
+        val made = net.minipod.android.core.InviteBook.Made(invite.id, group, invite.group?.id, now, invite.note, link.url, link.code, off, fileKey)
+        invites.add(made, invite.from)
+        linksChanged++
+        return made
+    }
+
+    fun groupLink(group: String) = linksChanged.let { invites.groupLink(myPubkey, group) }
+    fun waitingNoteLinks() = linksChanged.let { invites.waitingNotes(myPubkey) }
+
+    fun switchOffGroupLink(group: String) { invites.switchOff(myPubkey, group); linksChanged++; tidyLinks() }
+    fun stopLink(id: String, answered: Boolean = false) { invites.stop(myPubkey, id, answered); linksChanged++; tidyLinks() }
+
+    private val tidying = kotlinx.coroutines.sync.Mutex()
+    /** Ends finished links on the website, and deletes the files of notes nobody answered. What couldn't
+     *  be reached is tried again next time. (An answered note stays: both have it in their chat.) */
+    fun tidyLinks() {
+        val me = myPubkey
+        if (me.isEmpty()) return
+        marmotScope.launch {
+            if (!tidying.tryLock()) return@launch
+            try {
+                while (true) {
+                    val m = invites.untidy(me) ?: break
+                    if (!net.minipod.android.core.ShortLinks.close(m.code, m.offKey)) break
+                    if (m.note != null && m.fileKey != null && !m.answered) service.deleteInviteFile(m.note, m.fileKey)
+                    invites.tidied(me, m.id)
+                }
+            } finally { tidying.unlock() }
+        }
     }
 
     suspend fun loadProfiles(pubkeys: List<String>) {

@@ -2,17 +2,21 @@ package net.minipod.android.core.nostr
 
 import android.net.Uri
 import kotlinx.coroutines.flow.MutableStateFlow
+import net.minipod.android.core.InviteLink
+import net.minipod.android.core.ShortLink
 import net.minipod.android.core.nostr.nips.Nip19
 
 /**
- * A minipod.net link opened in the app: /clip/<nevent, note or hex id> or /u/<npub>. The same with
+ * A minipod.net link opened in the app: a short one, or /clip/<nevent, note or hex id> or /u/<npub>. The same with
  * minipod:// in front, as the invite page's "I have MiniPod" button sends. Mirrors iOS AppLink.
  */
 sealed interface AppLink {
     data class Clip(val id: String) : AppLink
     data class Person(val pubkey: String) : AppLink
-    /** minipod.net/i/…: an invite link with a voice note or a group (docs/invites.md). */
-    data class Invite(val link: String) : AppLink
+    /** /c, /p, /n or /g: what it's for has to be asked for first (docs/invites.md). */
+    data class Short(val link: ShortLink) : AppLink
+    /** A voice note or group from a short link, opened and checked. */
+    data class Invite(val link: InviteLink) : AppLink
 
     companion object {
         /** The link that opened the app (or arrived while it was open), waiting to be handled. */
@@ -20,7 +24,7 @@ sealed interface AppLink {
 
         fun parse(uri: Uri?): AppLink? {
             uri ?: return null
-            if (net.minipod.android.core.InviteLink.parse(uri) != null) return Invite(uri.toString())
+            ShortLink.parse(uri.toString())?.let { return Short(it) }
             val host = uri.host?.lowercase() ?: return null
             val path = uri.pathSegments.filter { it.isNotEmpty() }
             val parts = when {
@@ -40,13 +44,12 @@ sealed interface AppLink {
         /** The invite inside what the Play Store says about an install: "invite=npub1…" among other things. */
         fun fromReferrer(text: String?): AppLink? = text?.let { inviteFromReferrer(it) } ?: personFromReferrer(text)
 
-        /** "invite=https://minipod.net/i/…#…" (sent encoded once or twice). */
-        private fun inviteFromReferrer(text: String): Invite? {
+        /** "invite=https://minipod.net/n/…#…" (sent encoded once or twice). */
+        private fun inviteFromReferrer(text: String): Short? {
             var t = text
             repeat(3) {
-                Regex("(?:^|&)invite=(https://(?:www\\.)?minipod\\.net/i/\\S+)").find(t)?.let { m ->
-                    val link = m.groupValues[1].substringBefore('&')
-                    if (net.minipod.android.core.InviteLink.parse(link) != null) return Invite(link)
+                Regex("(?:^|&)invite=(https://[^\\s&]+)").find(t)?.let { m ->
+                    ShortLink.parse(m.groupValues[1])?.let { return Short(it) }
                 }
                 t = runCatching { java.net.URLDecoder.decode(t, "UTF-8") }.getOrDefault(t)
             }

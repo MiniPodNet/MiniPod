@@ -2024,7 +2024,7 @@ struct ListenView: View {
         let joinedPeople = privateChats.joinedFromLinks(blocked: blocked)
         let noteLinks = InviteBook.waitingNotes(privateChats.myPubkey)
         let rows: [(id: String, date: Int, group: PrivateChatStore.Group?, chat: PrivateChatStore.Conversation?)] =
-            (groups.map { (id: "g" + $0.id, date: $0.latest?.createdAt ?? 0, group: Optional($0), chat: nil) }
+            (groups.map { (id: "g" + $0.id, date: $0.latest?.createdAt ?? privateChats.localGroups[$0.id]?.updatedAt ?? 0, group: Optional($0), chat: nil) }
              + chats.map { (id: "p" + $0.peer, date: $0.latest.createdAt, group: nil, chat: Optional($0)) })
             .sorted { $0.date > $1.date }
         return VStack(alignment: .leading, spacing: 0) {
@@ -2369,20 +2369,27 @@ struct ListenView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Back to chats")
-            if let group {
-                groupIcon(size: 38)
-            } else if let peer = privatePeer {
-                MPAvatar(name: privateChats.name(for: peer), imageURL: privateChats.avatar(for: peer), size: 38)
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(group?.name ?? privatePeer.map { privateChats.name(for: $0) } ?? "")
-                    .font(.system(size: 17, weight: .bold)).foregroundColor(palette.hiText).lineLimit(1)
-                HStack(spacing: 4) {
-                    Image(systemName: group == nil ? "lock.fill" : "person.2.fill").font(.system(size: 10.5)).foregroundColor(palette.signal)
-                    Text(group.map { "Group · \($0.members.count) people" } ?? "Only you two can hear this")
+            // A group's name opens its people and settings.
+            HStack(spacing: 10) {
+                if let group {
+                    groupIcon(size: 38)
+                } else if let peer = privatePeer {
+                    MPAvatar(name: privateChats.name(for: peer), imageURL: privateChats.avatar(for: peer), size: 38)
                 }
-                .font(.system(size: 12.5)).foregroundColor(palette.secondaryText)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(group?.name ?? privatePeer.map { privateChats.name(for: $0) } ?? "")
+                        .font(.system(size: 17, weight: .bold)).foregroundColor(palette.hiText).lineLimit(1)
+                    HStack(spacing: 4) {
+                        Image(systemName: group == nil ? "lock.fill" : "person.2.fill").font(.system(size: 10.5)).foregroundColor(palette.signal)
+                        Text(group.map { "Group · " + ($0.members.count == 1 ? "Only you" : "\($0.members.count) people") } ?? "Only you two can hear this")
+                    }
+                    .font(.system(size: 12.5)).foregroundColor(palette.secondaryText)
+                }
             }
+            .contentShape(Rectangle())
+            .onTapGesture { if let group, !privateChats.isGroupInvite(group, follows: contactList.followedPubkeys) { groupInfo = MPPeer(id: group.id) } }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(group == nil ? [] : .isButton)
             Spacer(minLength: 4)
             // Playback speed for voice notes (1×, 1.25×, 1.5×, 2×).
             Button { audioPlayer.cyclePlaybackRate() } label: {
@@ -2657,7 +2664,7 @@ struct ListenView: View {
         }
         let groups = privateChats.groups(follows: follows, blocked: blocked).map {
             (time: $0.latest?.createdAt ?? 0, choice: MPSendToView.Choice(target: .group($0.id), title: $0.name,
-                                                                          subtitle: "\($0.members.count) people", avatar: nil))
+                                                                          subtitle: $0.members.count == 1 ? "Only you" : "\($0.members.count) people", avatar: nil))
         }
         return (chats + groups).sorted { $0.time > $1.time }.map(\.choice)
     }

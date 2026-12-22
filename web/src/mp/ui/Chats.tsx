@@ -156,7 +156,8 @@ export function SendToSheet() {
   useEffect(() => { want(rows.filter(r => r.kind === 'person').map(r => r.id)) }, [rows.length]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!note) return <Sheet auto title="Send to"><p className="dim center">Nothing to send.</p></Sheet>
   const playing = view.key === note.url && view.state === 'playing'
-  const cancel = () => { if (view.key === note.url) sidePlayer.stop(); dropWaitingNote(); close() }
+  // A link made but not sent to anyone is taken back.
+  const cancel = () => { if (view.key === note.url) sidePlayer.stop(); if (link) stopInvite(s.owner, link.id); dropWaitingNote(); close() }
   const send = async () => {
     if (!choice) return
     setBusy(true)
@@ -362,7 +363,7 @@ function GroupRow({ g }: { g: Group }) {
       <GroupIcon />
       <span className="grow stack" style={{ gap: 2, textAlign: 'left', minWidth: 0 }}>
         <b className="one">{g.name || 'Group'}</b>
-        <span className="dim one" style={{ fontSize: 13.5 }}>{g.members.length} people{last ? ' · ' + summary(last) : ''}</span>
+        <span className="dim one" style={{ fontSize: 13.5 }}>{g.members.length === 1 ? 'Only you' : `${g.members.length} people`}{last ? ' · ' + summary(last) : ''}</span>
       </span>
       <span className="stack" style={{ alignItems: 'flex-end', gap: 4 }}>{last && <span className="dim" style={{ fontSize: 12.5 }}>{age(last.createdAt)}</span>}{unheard && <span className="dot inline" aria-label="New" />}</span>
     </button>

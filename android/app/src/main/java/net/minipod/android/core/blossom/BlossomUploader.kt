@@ -60,14 +60,13 @@ class BlossomUploader(
      * Stores an encrypted private note on two servers, so one being down or blocked doesn't make it
      * unplayable. The user signs once; the signature covers this file on any server.
      */
-    suspend fun uploadPrivateNote(file: File, signer: EventSigner): List<String> {
+    suspend fun uploadPrivateNote(file: File, signer: EventSigner, oneTimeKey: ByteArray? = null): List<String> {
         val sha256 = file.sha256Hex()
         // Signed with a key made for this one file and then forgotten, so the media server can't
         // tell whose note it is. The person's own key is used only with a server that answered and
         // refused that key (some accept known accounts only); a server that timed out or couldn't be
         // reached never gets it.
-        val priv = net.minipod.android.core.nostr.Secp256k1Keys.randomPrivkey()
-        val oneTime = net.minipod.android.core.nostr.LocalEventSigner(priv, net.minipod.android.core.nostr.nips.Nip19.bytesToHex(net.minipod.android.core.nostr.Secp256k1Keys.xonlyPubkey(priv)))
+        val oneTime = signerFor(oneTimeKey ?: net.minipod.android.core.nostr.Secp256k1Keys.randomPrivkey())
         val header = buildAuthHeader(file, sha256, oneTime)
         val urls = mutableListOf<String>()
         val refused = mutableListOf<String>()
@@ -90,6 +89,22 @@ class BlossomUploader(
         return urls
     }
 
+    private fun signerFor(key: ByteArray) = net.minipod.android.core.nostr.LocalEventSigner(key,
+        net.minipod.android.core.nostr.nips.Nip19.bytesToHex(net.minipod.android.core.nostr.Secp256k1Keys.xonlyPubkey(key)))
+
+    /**
+     * Deletes a private note's file with the one-time key it was stored with. Best effort: a server
+     * that can't be reached keeps a scrambled file nobody has the key to.
+     */
+    suspend fun deletePrivateNote(sha256: String, keyHex: String) {
+        val header = runCatching { authHeader(sha256, signerFor(net.minipod.android.core.nostr.nips.Nip19.hexToBytes(keyHex)), "delete", "Delete voice note") }.getOrNull() ?: return
+        withContext(Dispatchers.IO) {
+            for (server in PRIVATE_NOTE_SERVERS) runCatching {
+                privateClient.newCall(Request.Builder().url("$server/$sha256").delete().addHeader("Authorization", header).build()).execute().close()
+            }
+        }
+    }
+
     /** The server answered and said no to this permission (as opposed to not answering at all). */
     private class Refused(message: String) : IllegalStateException(message)
 
@@ -97,18 +112,20 @@ class BlossomUploader(
     private val privateClient = client.newBuilder()
         .connectTimeout(10, TimeUnit.SECONDS).callTimeout(25, TimeUnit.SECONDS).build()
 
-    private suspend fun buildAuthHeader(file: File, sha256: String, signer: EventSigner): String {
+    private suspend fun buildAuthHeader(file: File, sha256: String, signer: EventSigner) = authHeader(sha256, signer, "upload", "Upload ${file.name}")
+
+    private suspend fun authHeader(sha256: String, signer: EventSigner, action: String, content: String): String {
         val now = System.currentTimeMillis() / 1000L
         val unsigned = UnsignedEvent(
             pubkey = signer.publicKeyHex,
             created_at = now,
             kind = NostrKind.BLOSSOM_AUTH,
             tags = listOf(
-                listOf("t", "upload"),
+                listOf("t", action),
                 listOf("x", sha256),
                 listOf("expiration", (now + 24 * 3600).toString())
             ),
-            content = "Upload ${file.name}"
+            content = content
         )
         val event = signer.sign(unsigned)
         val json = gson.toJson(event)

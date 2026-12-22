@@ -68,6 +68,7 @@ androidx-biometric = { group = "androidx.biometric", name = "biometric", version
 
 # Crypto
 secp256k1-kmp = { group = "fr.acinq.secp256k1", name = "secp256k1-kmp-jni-android", version.ref = "secp256k1Kmp" }
+secp256k1-kmp-jvm = { group = "fr.acinq.secp256k1", name = "secp256k1-kmp-jni-jvm", version.ref = "secp256k1Kmp" }
 bouncy-castle = { group = "org.bouncycastle", name = "bcprov-jdk18on", version.ref = "bouncyCastle" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
 

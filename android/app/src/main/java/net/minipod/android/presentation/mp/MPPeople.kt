@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
-import net.minipod.android.core.nostr.ClipLink
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -241,7 +240,7 @@ fun MPWhoPage(
                         MPListenCard(
                             post, isCurrent, player, isFollowing = true, showFollow = false, isHeard = false,
                             actions = mpFeedActions(post, feedVM, toasts, ::requireLogin, onReplies, onZap) {
-                                mpShare(context, ClipLink.url(post.id, relayPool.activeRelayUrls, post.pubkey, post.nostrEvent?.kind))
+                                mpWithLink(post, relayPool.activeRelayUrls) { mpShare(context, it) }
                             },
                             onPlay = { feedVM.audioPlayer.pause(); player.toggle(post.audioUrl, post.id) },
                             onSeek = { if (loaded) player.seekTo(it) else { feedVM.audioPlayer.pause(); player.toggle(post.audioUrl, post.id) } },

@@ -173,6 +173,8 @@ object Nip17 {
         /** Answers an invite link (docs/invites.md): its id. With [join], it asks to join that group. */
         val invite: String? = null,
         val join: String? = null,
+        /** They joined MiniPod from your link: a card in Chats, not a note. */
+        val joined: Boolean = false,
         /** The voice note an invite link carried: kept only on this phone, never sent, so it can't be hearted. */
         val fromInvite: Boolean = false
     ) {
@@ -188,7 +190,12 @@ object Nip17 {
 
     /** Reads a kind 14 or 15 rumor. Anything else, or a file without a key, is ignored. */
     fun parse(rumor: Rumor): Message? {
-        val m = parseNote(rumor) ?: return null
+        val m = parseNote(rumor)?.let { withInvite(it, rumor) } ?: return null
+        return if (m.participants.size == 2 && m.join == null && rumor.kind == CHAT_MESSAGE_KIND && rumor.content.isEmpty() &&
+            rumor.value(net.minipod.android.core.InviteLink.JOINED_TAG) == "1") m.copy(joined = true) else m
+    }
+
+    private fun withInvite(m: Message, rumor: Rumor): Message {
         // Only between two people: an answer to a link goes to the one who made it.
         val invite = rumor.value(net.minipod.android.core.InviteLink.INVITE_TAG)?.lowercase()
             ?.takeIf { m.participants.size == 2 && it.length == 16 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } } ?: return m

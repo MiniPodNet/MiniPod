@@ -179,6 +179,13 @@ object ClipLink {
         }.getOrDefault(eventIdHex)
         return BASE + identifier
     }
+
+    /** The short link, or the long one when the website can't be asked. */
+    suspend fun short(post: net.minipod.android.domain.models.AudioPost, relayHints: List<String>): String {
+        val kind = post.nostrEvent?.kind ?: 1222
+        return net.minipod.android.core.ShortLinks.clip(post.id, post.pubkey, kind, (MiniPicksConfig.RELAYS + relayHints).distinct().take(4),
+            url(post.id, relayHints, post.pubkey, kind))
+    }
 }
 
 // MARK: - Default Relays

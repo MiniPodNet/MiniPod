@@ -44,12 +44,22 @@ if (/^\/[cpng]\//.test(location.pathname)) {
   history.replaceState({}, '', '/app')
 }
 const say = (e: unknown) => toast(e instanceof LinkError ? e.message : "Couldn't open the link. Try again", 'error')
-/** A public short link, opened by someone signed in: the clip plays, or the person's page opens. */
+/** A public short link: the clip plays, or the chat with that person opens (after signing in). */
 async function openPublicLink() {
   try {
     if (pendingShort?.kind === 'c') await openLinkClip((await openClipLink(pendingShort.code)).id)
-    else if (pendingShort?.kind === 'p') openSheet({ type: 'person', pubkey: await openPersonLink(pendingShort.code) })
+    else if (pendingShort?.kind === 'p') { pendingPerson = await openPersonLink(pendingShort.code); openPendingPerson() }
   } catch (e) { say(e) }
+}
+
+function openPendingPerson() {
+  if (!pendingPerson) return
+  if (!signedIn()) { openSheet({ type: 'signIn', invitedBy: pendingPerson }); return }
+  const person = pendingPerson
+  pendingPerson = null
+  if (person === me()) return
+  useApp.getState().setTab('chats')
+  openChat('person', person)
 }
 
 /** A shared clip link (/app?clip=nevent…): it plays at the top of Home. */
@@ -131,15 +141,7 @@ export function MiniPodApp() {
   // Links that ended while MiniPod was closed.
   useEffect(() => { if (pubkey) void tidyInvites(pubkey) }, [pubkey])
   // An invite link: sign in first, then open the chat with that person.
-  useEffect(() => {
-    if (!pendingPerson) return
-    if (!pubkey) { openSheet({ type: 'signIn', invitedBy: pendingPerson }); return }
-    const person = pendingPerson
-    pendingPerson = null
-    if (person === pubkey) return
-    useApp.getState().setTab('chats')
-    openChat('person', person)
-  }, [pubkey])
+  useEffect(openPendingPerson, [pubkey])
 
   const go = (t: Tab) => {
     if (t === 'profile' && !signedIn()) return openSheet({ type: 'signIn' })

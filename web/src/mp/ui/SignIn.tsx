@@ -12,6 +12,7 @@ import { createAccount, hasExtension, me, signInWithExtension, signInWithKey, si
 import { npubOf, publishNewProfile, usePerson, useProfile } from '../state/people'
 import { followOnJoin } from '../state/social'
 import { tellInviter } from '../state/chats'
+import { putInviterOnTop } from '../state/feed'
 import { MINIPICKS_OWNER } from '../core/nostr'
 import { copy, Mark, Spinner, Switch } from './kit'
 import { Qr } from './Qr'
@@ -70,7 +71,7 @@ export function SignInSheet({ invitedBy, linkAuthor }: { invitedBy?: string; lin
       if (newName) void publishNewProfile(newName)
       // Only who they left ticked: following is public on Nostr, so nothing is published unseen.
       void followOnJoin(joinPeople.filter(p => !notFollowing.has(p)))
-      if (invitedBy) void tellInviter(invitedBy)
+      if (invitedBy) { void tellInviter(invitedBy); void putInviterOnTop(invitedBy) }
       // The browser doesn't say whether the person agreed to keep it, so Settings still offers a backup.
       const offered = keep && canKeep() && await keepInBrowser(nsec, npubOf(me()), newName)
       done(offered ? 'Welcome to MiniPod' : 'Welcome. Back up your key in Settings')

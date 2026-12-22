@@ -101,7 +101,9 @@ fun MPSignInScreen(
     onDone: () -> Unit, suggestions: List<SignInPerson> = emptyList(), invitedBy: String? = null,
     /** Suggested to a new account (MiniPicks, and whoever's link brought them): shown ticked on the
      *  create screen, and followed only if still ticked when they tap Create. Nothing is published unseen. */
-    followOnJoin: List<String> = emptyList()
+    followOnJoin: List<String> = emptyList(),
+    /** A new account was just made here (not a sign-in). */
+    onCreated: () -> Unit = {}
 ) {
     val contacts: net.minipod.android.core.nostr.ContactListManager = koinInject()
     val palette = LocalMPPalette.current
@@ -244,12 +246,13 @@ fun MPSignInScreen(
                         if (!made) created = false
                         // With nothing ticked this publishes nothing; it only marks the account as new.
                         if (made) contacts.follow(joinPeople.map { it.first }.filter { it !in notFollowing }, isNew = true)
+                        if (made) onCreated()
                         if (made && newName.isNotEmpty()) {
                             keyManager.makeSigner().getOrNull()?.let { signer -> background.launch { runCatching { profiles.publishNewProfile(newName, signer) } } }
                         }
                     }
                     MPGlassButton("I already use Nostr", Modifier.fillMaxWidth(), Icons.Outlined.Key, 46.dp, 15, FontWeight.SemiBold) { welcome = "Signed in"; go(SignInStep.SignIn) }
-                    Text("By continuing you agree to the Terms. Clips you post for everyone are public on Nostr. Friends clips, groups and chats are end-to-end encrypted.", fontSize = 12.5.sp, color = palette.secondaryText, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 10.dp))
+                    Text((if (inviterKey == null) "" else "${inviterName ?: "The person who invited you"} will see that you joined. ") + "By continuing you agree to the Terms. Clips you post for everyone are public on Nostr. Friends clips, groups and chats are end-to-end encrypted.", fontSize = 12.5.sp, color = palette.secondaryText, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                         listOf("Terms" to "https://minipod.net/terms", "Privacy" to "https://minipod.net/privacy").forEach { (label, url) ->
                             MPTextButton(label, size = 13, weight = FontWeight.Medium) { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
@@ -290,7 +293,7 @@ fun MPSignInScreen(
                     val invited = invitation
                     if (invited != null && state.error == null) {
                         // Without permissions it's a smaller code to scan; the signer asks as it goes.
-                        val code = remember(invited) { qr(invited.first.invitationUri(invited.second, permissions = false)) }
+                        val code = remember(invited) { mpQr(invited.first.invitationUri(invited.second, permissions = false)) }
                         if (code != null) Image(
                             code.asImageBitmap(), "Sign-in code for your signer app",
                             Modifier.widthIn(max = 288.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color.White).padding(14.dp),
@@ -347,7 +350,7 @@ private fun ApprovalButton(url: String) {
     }
 }
 
-private fun qr(text: String): Bitmap? = runCatching {
+internal fun mpQr(text: String): Bitmap? = runCatching {
     val bits = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, mapOf(com.google.zxing.EncodeHintType.MARGIN to 0))
     Bitmap.createBitmap(bits.width, bits.height, Bitmap.Config.ARGB_8888).apply {
         for (x in 0 until bits.width) for (y in 0 until bits.height) setPixel(x, y, if (bits[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)

@@ -55,7 +55,7 @@ import net.minipod.android.presentation.components.ToastType
 // MPFriendsView.swift.
 
 @Composable
-fun MPFriendsPage(list: FriendList, store: PrivateChatStore, follows: Set<String>, blocked: Set<String>, inviteText: String, onDone: () -> Unit) {
+fun MPFriendsPage(list: FriendList, store: PrivateChatStore, follows: Set<String>, blocked: Set<String>, onShareMe: () -> Unit, onDone: () -> Unit) {
     val palette = LocalMPPalette.current
     val toasts = LocalToastStore.current
     val context = LocalContext.current
@@ -72,7 +72,7 @@ fun MPFriendsPage(list: FriendList, store: PrivateChatStore, follows: Set<String
         ) {
             Text("Only they hear the clips you send to Friends. Nobody is told when you add or remove them.", fontSize = 15.5.sp, color = palette.secondaryText)
             MPPrimaryButton("Add friends", icon = Icons.Outlined.Add, signal = true) { picking = true }
-            MPGlassButton("Invite someone new", Modifier.fillMaxWidth(), Icons.Outlined.Share, 50.dp, 16, FontWeight.SemiBold) { mpShare(context, inviteText) }
+            MPGlassButton("Invite someone new", Modifier.fillMaxWidth(), Icons.Outlined.Share, 50.dp, 16, FontWeight.SemiBold)  { onShareMe() }
             if (friends.isNotEmpty()) {
                 Column(Modifier.mpPanel().padding(start = 14.dp, end = 4.dp)) {
                     friends.forEachIndexed { i, person ->

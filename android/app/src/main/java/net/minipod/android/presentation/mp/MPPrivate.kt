@@ -181,8 +181,8 @@ class MPPrivateArea(val store: PrivateChatStore, private val keyManager: KeyMana
     /** Signed in through a signer app, which has to open each private note. */
     val usesSignerApp: Boolean get() = keyManager.loginMethod.value.let { it == LoginMethod.AMBER || it == LoginMethod.BUNKER }
 
-    /** For friends who aren't on MiniPod yet: a link that opens a chat with you. */
-    val inviteText: String get() = "Send me voice notes on MiniPod: https://minipod.net/u/${keyManager.publicKeyNpub.value}"
+    /** "Share with family": your own link. */
+    var showShareMe by mutableStateOf(false)
 
     fun privateUnheard(follows: Set<String>, @Suppress("UNUSED_PARAMETER") blockList: BlockList) = store.unheardCount(follows, blocked)
     fun groupUnheard(follows: Set<String>, @Suppress("UNUSED_PARAMETER") blockList: BlockList) = store.groupUnheard(follows, blocked)
@@ -483,20 +483,22 @@ private fun ChatsList(area: MPPrivateArea, follows: Set<String>, player: AudioPl
     val waiting = store.requests(follows, area.blocked).size
     val joins = store.joinRequests(area.blocked)
     val askedRows = store.waitingToJoin(area.blocked)
-    val rows = (groups.map { Triple(it.lastActivity, it as Any, "g" + it.id) } + chats.map { Triple(it.latest.createdAt, it as Any, "p" + it.peer) })
+    val joined = store.joinedFromLinks(area.blocked)
+    val noteLinks = store.waitingNoteLinks()
+    val rows = (groups.map { Triple(it.latest?.createdAt ?: store.localGroups[it.id]?.updatedAt ?: 0L, it as Any, "g" + it.id) } + chats.map { Triple(it.latest.createdAt, it as Any, "p" + it.peer) })
         .sortedByDescending { it.first }
     val clips = store.friendsClips(area.blocked).filter(store::isUnheard)
     Column(Modifier.padding(horizontal = 14.dp)) {
         // Above everything, so an alert about a friend's clip never leads nowhere.
         clips.lastOrNull()?.let { FriendsClipsRow(store, it, clips.size) { area.onPlayFriendsClip?.invoke(it) } }
-        if (clips.isEmpty() && rows.isEmpty() && invites.isEmpty() && waiting == 0 && joins.isEmpty() && askedRows.isEmpty()) {
+        if (clips.isEmpty() && rows.isEmpty() && invites.isEmpty() && waiting == 0 && joins.isEmpty() && askedRows.isEmpty() && joined.isEmpty() && noteLinks.isEmpty()) {
             // "No chats" only once the inbox was really read.
             if (store.isLoading && !store.hasChecked) Checking()
             else if (store.couldNotCheck && !store.hasChecked)
                 Text(if (area.usesSignerApp) "Couldn't open your chats. Your signer app may need you to allow MiniPod to read private notes. MiniPod will try again in a moment."
                     else "Couldn't check your chats. MiniPod will try again in a moment.", fontSize = 14.5.sp, color = LocalMPPalette.current.secondaryText,
                     textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 60.dp))
-            else Welcome { area.noteForNewChat = null; area.showNewGroup = true }
+            else Welcome(onShareMe = { area.showShareMe = true }) { area.noteForNewChat = null; area.showNewGroup = true }
             return@Column
         }
         Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -522,6 +524,8 @@ private fun ChatsList(area: MPPrivateArea, follows: Set<String>, player: AudioPl
             }
         }
         joins.forEach { JoinRequestCard(area, it) }
+        joined.forEach { m -> key("joined" + m.id) { JoinedCard(area, m, player) } }
+        noteLinks.forEach { l -> key("link" + l.id) { NoteLinkRow(area, l) } }
         askedRows.forEach { (id, a) ->
             key("asked$id") {
                 ListRow(face = { MPGroupIconCircle(46.dp) }, title = a.name, summary = "Asked to join · ${store.firstName(a.from)} will add you",
@@ -555,7 +559,7 @@ private fun ChatsList(area: MPPrivateArea, follows: Set<String>, player: AudioPl
                 val last = g.latest?.let { "${store.firstName(it.sender)}: ${if (it.isVoiceNote) "voice note" else it.text.orEmpty()}" } ?: "No notes yet"
                 ListRow(
                     face = { MPGroupIconCircle(46.dp) },
-                    title = g.name, summary = "${g.members.size} people · $last", time = g.latest?.age.orEmpty(), unheard = unheard > 0, isGroup = true
+                    title = g.name, summary = "${peopleCount(g.members.size)} · $last", time = g.latest?.age.orEmpty(), unheard = unheard > 0, isGroup = true
                 ) { area.openGroup(g.id, player) }
             } else if (row is PrivateChatStore.Conversation) {
                 val chat = row
@@ -613,6 +617,73 @@ private fun JoinRequestCard(area: MPPrivateArea, request: PrivateChatStore.JoinR
             }
         }
         listOf(MPChoice("No") { toasts.show("Added. They join with your next note", ToastType.Success) }, MPChoice("Last 20") { share(20) }, MPChoice("All") { share(null) })
+    }
+}
+
+private fun peopleCount(n: Int) = if (n == 1) "Only you" else "$n people"
+
+/** "Amina joined from your link": the quickest moment to say hello or make them a friend. */
+@Composable
+private fun JoinedCard(area: MPPrivateArea, m: Nip17.Message, player: AudioPlayer) {
+    val palette = LocalMPPalette.current
+    val store = area.store
+    val toasts = LocalToastStore.current
+    val scope = rememberCoroutineScope()
+    val friends: net.minipod.android.core.nostr.FriendList = org.koin.compose.koinInject()
+    val person = m.sender
+    LaunchedEffect(person) { store.loadProfiles(listOf(person)) }
+    Column(
+        Modifier.fillMaxWidth().padding(bottom = 6.dp).border(1.dp, palette.rim, RoundedCornerShape(16.dp)).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            MPAvatar(store.name(person), store.avatar(person), size = 42.dp)
+            Column(Modifier.weight(1f)) {
+                Text(store.name(person), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = palette.hiText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Joined from your link", fontSize = 13.5.sp, color = palette.secondaryText)
+            }
+            Box(Modifier.size(44.dp).mpTap(label = "Dismiss") { store.doneWithJoin(m.id) }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.Close, null, tint = palette.secondaryText, modifier = Modifier.size(18.dp))
+            }
+        }
+        Row(Modifier.padding(start = 54.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SmallButton("Say hello", primary = true) { store.doneWithJoin(m.id); store.acceptPerson(person); area.openChat(person, player) }
+            if (person !in friends.friends) SmallButton("Add to Friends") {
+                scope.launch {
+                    runCatching { friends.add(listOf(person)) }
+                        .onSuccess { store.acceptPerson(person); toasts.show("Added to Friends", ToastType.Success) }
+                        .onFailure { toasts.show(it.message ?: "Couldn't save your friends. Try again.", ToastType.Error) }
+                }
+            }
+        }
+    }
+}
+
+/** A voice note sent as a link that nobody has answered yet. */
+@Composable
+private fun NoteLinkRow(area: MPPrivateArea, link: net.minipod.android.core.InviteBook.Made) {
+    val palette = LocalMPPalette.current
+    val context = LocalContext.current
+    val toasts = LocalToastStore.current
+    var choosing by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 6.dp).border(1.dp, palette.rim, RoundedCornerShape(16.dp)).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(Modifier.size(42.dp).clip(CircleShape).background(palette.signal.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Link, null, tint = palette.signal, modifier = Modifier.size(19.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text("Voice note link · ${mpClock(link.note?.duration ?: 0)}", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = palette.hiText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("No reply yet · ends in ${link.daysLeft} day${if (link.daysLeft == 1) "" else "s"}", fontSize = 13.5.sp, color = palette.secondaryText, maxLines = 1)
+        }
+        SmallButton("Manage") { choosing = true }
+    }
+    MPChoiceSheet(true.takeIf { choosing }, { choosing = false }, { "Voice note link" }, { "It ends when they reply, or after 7 days." }) {
+        listOf(
+            MPChoice("Share again") { mpShare(context, link.message()) },
+            MPChoice("Switch off") { area.store.stopLink(link.id); toasts.show("Link switched off", ToastType.Success) }
+        )
     }
 }
 
@@ -686,7 +757,7 @@ private fun Checking() {
 
 /** First time: three short lines instead of an empty page. */
 @Composable
-private fun Welcome(onNewGroup: () -> Unit) {
+private fun Welcome(onShareMe: () -> Unit, onNewGroup: () -> Unit) {
     val palette = LocalMPPalette.current
     val steps = listOf("Start a chat with one person or a group.", "Hold the button and talk. Let go to send.", "Notes from people you don't follow wait in Requests.")
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(top = 24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -707,6 +778,7 @@ private fun Welcome(onNewGroup: () -> Unit) {
             }
         }
         NewGroupButton(big = true, modifier = Modifier.padding(top = 10.dp), onClick = onNewGroup)
+        MPGlassButton("Share with family", icon = Icons.Outlined.Share, onClick = onShareMe)
     }
 }
 
@@ -785,13 +857,17 @@ private fun ConversationBar(area: MPPrivateArea, player: AudioPlayer, invite: Pr
             Box(Modifier.size(40.dp).mpTap(label = "Back to chats") { area.backToList(player) }, contentAlignment = Alignment.Center) {
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, null, tint = palette.text, modifier = Modifier.size(22.dp))
             }
-            if (g != null) MPGroupIconCircle(38.dp)
-            else area.peer?.let { MPAvatar(store.name(it), store.avatar(it), size = 38.dp) }
-            Column(Modifier.weight(1f)) {
-                Text(g?.name ?: area.peer?.let(store::name).orEmpty(), fontSize = 17.sp, fontWeight = FontWeight.Bold, color = palette.hiText, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Icon(if (g == null) Icons.Filled.Lock else Icons.Outlined.Group, null, tint = palette.signal, modifier = Modifier.size(11.dp))
-                    Text(g?.let { "Group · ${it.members.size} people" } ?: "Only you two can hear this", fontSize = 12.5.sp, color = palette.secondaryText)
+            // A group's name opens its people and settings.
+            val title = Modifier.weight(1f).then(if (g != null && invite == null) Modifier.mpTap(label = "${g.name}, people and settings") { area.groupInfo = g.id } else Modifier)
+            Row(title, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (g != null) MPGroupIconCircle(38.dp)
+                else area.peer?.let { MPAvatar(store.name(it), store.avatar(it), size = 38.dp) }
+                Column(Modifier.weight(1f)) {
+                    Text(g?.name ?: area.peer?.let(store::name).orEmpty(), fontSize = 17.sp, fontWeight = FontWeight.Bold, color = palette.hiText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Icon(if (g == null) Icons.Filled.Lock else Icons.Outlined.Group, null, tint = palette.signal, modifier = Modifier.size(11.dp))
+                        Text(g?.let { "Group · ${peopleCount(it.members.size)}" } ?: "Only you two can hear this", fontSize = 12.5.sp, color = palette.secondaryText)
+                    }
                 }
             }
             // Playback speed for voice notes (1×, 1.25×, 1.5×, 2×).
@@ -1449,8 +1525,9 @@ fun MPPrivateSheets(area: MPPrivateArea, follows: Set<String>, player: AudioPlay
             onSend = { peer, group -> area.sendToNote = null; area.sendNote(note, peer, group, player, sent) },
             onFindSomeone = { area.noteForNewChat = note; area.sendToNote = null; area.showNewPrivate = true },
             onNewGroup = { area.noteForNewChat = note; area.sendToNote = null; area.showNewGroup = true },
-            onLinkSent = { note.file.delete(); area.sendToNote = null; toasts.show("Link sent. They can listen and reply", ToastType.Success) })
+            onLinkSent = { note.file.delete(); area.sendToNote = null; toasts.show("Link shared. They join, hear your note and reply.", ToastType.Success) })
     }
+    MPSheet(true.takeIf { area.showShareMe }, { area.showShareMe = false }) { MPShareMePage(area.store.myPubkey) { area.showShareMe = false } }
     MPSheet(area.groupInfo, { area.groupInfo = null }) { id ->
         MPGroupInfoPage(area, id, follows, onDone = { area.groupInfo = null }) { area.groupInfo = null; area.backToList(player) }
     }
@@ -1674,7 +1751,7 @@ private fun MPGroupInfoPage(area: MPPrivateArea, id: String, follows: Set<String
     var confirmLeave by remember { mutableStateOf(false) }
     val context = LocalContext.current
     var makingLink by remember { mutableStateOf(false) }
-    var linksOn by remember(id) { mutableStateOf(store.invites.groupLinks(store.myPubkey, id).size) }
+    val linkOn = store.groupLink(id) != null
     if (g == null) {
         MPSheetPage("Group", leading = "Done", onLeading = onDone) { MPEmptyState("This group is gone.") }
         return
@@ -1685,7 +1762,7 @@ private fun MPGroupInfoPage(area: MPPrivateArea, id: String, follows: Set<String
             Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 MPGroupFaces(store, members.drop(1), 40.dp)
                 Text(g.name, fontSize = 21.sp, fontWeight = FontWeight.Bold, color = palette.hiText)
-                Text("${g.members.size} people · end-to-end encrypted", fontSize = 13.5.sp, color = palette.secondaryText)
+                Text("${peopleCount(g.members.size)} · end-to-end encrypted", fontSize = 13.5.sp, color = palette.secondaryText)
             }
             Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 7.dp, start = 6.dp, end = 6.dp)) {
                 Text("PEOPLE", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.3.sp, color = palette.secondaryText, modifier = Modifier.weight(1f))
@@ -1719,8 +1796,8 @@ private fun MPGroupInfoPage(area: MPPrivateArea, id: String, follows: Set<String
                         if (makingLink) return@mpTap
                         makingLink = true
                         shareScope.launch {
-                            runCatching { store.makeInvite(group = g) }
-                                .onSuccess { mpShare(context, it.message); linksOn = store.invites.groupLinks(store.myPubkey, g.id).size }
+                            runCatching { store.makeGroupLink(g, checkNotNull(area.signer())) }
+                                .onSuccess { mpShare(context, it.message(g.name.ifEmpty { "Group" })) }
                                 .onFailure { toasts.show("Couldn't make a link. Try again.", ToastType.Error) }
                             makingLink = false
                         }
@@ -1732,14 +1809,13 @@ private fun MPGroupInfoPage(area: MPPrivateArea, id: String, follows: Set<String
                         }
                         if (makingLink) CircularProgressIndicator(Modifier.size(18.dp), color = palette.signal, strokeWidth = 2.dp)
                     }
-                    if (linksOn > 0) {
+                    if (linkOn) {
                         MPDivider()
-                        Row(Modifier.fillMaxWidth().mpTap(label = "Switch off invite links") {
-                            store.invites.switchOff(store.myPubkey, g.id); linksOn = 0
-                            toasts.show("Links switched off", ToastType.Success)
+                        Row(Modifier.fillMaxWidth().mpTap(label = "Switch off the invite link") {
+                            store.switchOffGroupLink(g.id)
+                            toasts.show("Link switched off", ToastType.Success)
                         }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Switch off invite links", fontSize = 15.5.sp, color = palette.hiText, modifier = Modifier.weight(1f))
-                            Text("$linksOn", fontSize = 14.sp, color = palette.secondaryText)
+                            Text("Switch off the invite link", fontSize = 15.5.sp, color = palette.hiText, modifier = Modifier.weight(1f))
                         }
                     }
                 }
@@ -1830,17 +1906,21 @@ private fun MPSendToPage(
     // "p<pubkey>" or "g<group id>".
     var picked by remember { mutableStateOf<String?>(null) }
     // A link carrying this note, for someone not on MiniPod. Made once; sharing can be tried again.
-    var link by remember { mutableStateOf<net.minipod.android.core.InviteLink?>(null) }
+    var link by remember { mutableStateOf<net.minipod.android.core.InviteBook.Made?>(null) }
     var makingLink by remember { mutableStateOf(false) }
     val linkScope = rememberCoroutineScope()
     val toasts = LocalToastStore.current
     data class Choice(val id: String, val title: String, val subtitle: String, val avatar: String?, val isGroup: Boolean, val time: Long)
     val choices = remember(store.messages, follows, area.blocked) {
         (store.chats(follows, area.blocked).map { Choice("p" + it.peer, store.name(it.peer), "", store.avatar(it.peer), false, it.latest.createdAt) } +
-            store.groups(follows, area.blocked).map { Choice("g" + it.id, it.name, "${it.members.size} people", null, true, it.latest?.createdAt ?: 0) })
+            store.groups(follows, area.blocked).map { Choice("g" + it.id, it.name, peopleCount(it.members.size), null, true, it.latest?.createdAt ?: 0) })
             .sortedByDescending { it.time }
     }
-    MPSheetPage("Send to", leading = "Cancel", onLeading = onCancel, trailing = if (link != null) "Done" else if (picked != null) "Send" else null, onTrailing = {
+    MPSheetPage("Send to", leading = if (link != null) "Take back" else "Cancel", onLeading = {
+        // Leaving without Done: the link they just made stops working.
+        link?.let { store.stopLink(it.id) }
+        onCancel()
+    }, trailing = if (link != null) "Done" else if (picked != null) "Send" else null, onTrailing = {
         if (link != null) { review.stop(); onLinkSent(); return@MPSheetPage }
         val id = picked ?: return@MPSheetPage
         review.stop()
@@ -1881,15 +1961,14 @@ private fun MPSendToPage(
                 SendToRow(Icons.Outlined.Group, "New group", onNewGroup)
                 MPDivider()
                 val made = link
-                if (made != null) SendToRow(Icons.Outlined.Share, "Link made. Share it again") { mpShare(context, made.message) }
+                if (made != null) SendToRow(Icons.Outlined.Share, "Link made. Share it again") { mpShare(context, made.message()) }
                 else Row(
                     Modifier.fillMaxWidth().heightIn(min = 52.dp).mpTap(label = "Not on MiniPod? Send a link") {
                         if (makingLink) return@mpTap
                         review.stop(); makingLink = true
                         linkScope.launch {
-                            val signer = area.signer()
-                            runCatching { store.makeInvite(note = note.file to note.seconds, signer = signer) }
-                                .onSuccess { link = it; mpShare(context, it.message) }
+                            runCatching { store.makeNoteLink(note.file, note.seconds, checkNotNull(area.signer())) }
+                                .onSuccess { link = it; mpShare(context, it.message()) }
                                 .onFailure { toasts.show("Couldn't make a link. Check your connection and try again.", ToastType.Error) }
                             makingLink = false
                         }
@@ -1899,11 +1978,12 @@ private fun MPSendToPage(
                     Icon(Icons.Outlined.Link, null, tint = palette.signal, modifier = Modifier.size(20.dp))
                     Column(Modifier.weight(1f)) {
                         Text(if (makingLink) "Making a private link…" else "Not on MiniPod? Send a link", fontSize = 16.sp, color = palette.hiText)
-                        Text("They can hear this note and reply", fontSize = 12.5.sp, color = palette.secondaryText)
+                        Text("They join, hear this note and reply", fontSize = 12.5.sp, color = palette.secondaryText)
                     }
                     if (makingLink) CircularProgressIndicator(Modifier.size(18.dp), color = palette.signal, strokeWidth = 2.dp)
                 }
             }
+            Text("Anyone with the link can listen until they reply, so send it only to who it's for. It ends after 7 days.", fontSize = 13.sp, color = palette.secondaryText, modifier = Modifier.padding(horizontal = 6.dp))
         }
     }
 }

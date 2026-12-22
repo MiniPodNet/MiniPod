@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -249,6 +250,7 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
     /** An invite link that opened: its sheet. [actOnInvite]: they tapped Reply or Join before signing in. */
     var linkInvite by remember { mutableStateOf<net.minipod.android.core.InviteLink?>(null) }
     var actOnInvite by remember { mutableStateOf(false) }
+    var showShareMe by remember { mutableStateOf(false) }
     val privateArea = rememberMPPrivateArea(pubkey, signedIn)
     LaunchedEffect(pubkey) { listenMode = null }
     // Notifications: who is signed in, alerts that arrive while open, and tapped alerts.
@@ -262,7 +264,7 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
     val pushOpenPrivate by net.minipod.android.core.push.PushNotifications.openPrivate.collectAsState()
     feedVM.mayStartByItself = {
         tab == "listen" && listenMode == null && !showRecord && !(signedIn && net.minipod.android.core.push.PushNotifications.openPrivate.value) &&
-            net.minipod.android.core.nostr.AppLink.pending.value.let { it !is net.minipod.android.core.nostr.AppLink.Person && it !is net.minipod.android.core.nostr.AppLink.Invite }
+            net.minipod.android.core.nostr.AppLink.pending.value.let { it !is net.minipod.android.core.nostr.AppLink.Person && it !is net.minipod.android.core.nostr.AppLink.Invite && !(it is net.minipod.android.core.nostr.AppLink.Short && it.link.kind != net.minipod.android.core.ShortLink.Kind.Clip) }
     }
     LaunchedEffect(pushOpenPrivate, signedIn) {
         if (pushOpenPrivate && signedIn) {
@@ -350,8 +352,8 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
         if (!keyManager.isLoggedIn.value) { net.minipod.android.core.nostr.AppLink.pending.value = null; actOnInvite = false }
         if (keyManager.isLoggedIn.value && action != null) signInScope.launch { delay(300); action() }
     }
-    val shareLink: (AudioPost) -> String = { ClipLink.url(it.id, relayPool.activeRelayUrls, it.pubkey, it.nostrEvent?.kind) }
-    fun share(post: AudioPost) = mpShare(context, shareLink(post))
+    fun withLink(post: AudioPost, action: (String) -> Unit) = mpWithLink(post, relayPool.activeRelayUrls, action)
+    fun share(post: AudioPost) = withLink(post) { mpShare(context, it) }
     /** A public clip gets a public voice reply; a friend's clip is answered in your chat with them. */
     fun reply(post: AudioPost) {
         if (!post.isFriendsOnly) { requireLogin { replyTo = post }; return }
@@ -364,6 +366,7 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
     }
     fun openPerson(post: AudioPost) { person = MPPerson(post.pubkey, post.username, post.avatarUrl) }
 
+    val feedService: net.minipod.android.core.services.FeedService = koinInject()
     /** Asks the link's maker to add you to their group; the group's row waits in Chats. */
     suspend fun askToJoin(invite: net.minipod.android.core.InviteLink) {
         val signer = privateArea.signer() ?: return
@@ -373,6 +376,26 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
                 privateArea.openPage(feedVM.audioPlayer); listenMode = "chats"; tab = "chats"
             }
             .onFailure { toasts.show("The request didn't reach them. Try again.", ToastType.Error) }
+    }
+
+    /**
+     * A new account was just made from someone's link: they hear about it (asking to join a group says
+     * it already), and their latest clip comes first on Home.
+     */
+    fun joined(link: net.minipod.android.core.nostr.AppLink?) {
+        val me = keyManager.publicKeyHex.value
+        privateStore.invites.newAccount = me
+        val invite = (link as? net.minipod.android.core.nostr.AppLink.Invite)?.link
+        val inviter = invite?.from ?: (link as? net.minipod.android.core.nostr.AppLink.Person)?.pubkey ?: return
+        val signer = privateArea.signer()
+        if (invite?.group == null && signer != null) signInScope.launch { privateStore.tellInviter(inviter, invite?.id, signer) }
+        signInScope.launch {
+            val post = runCatching { feedService.fetchUserPosts(inviter, 5).firstOrNull() }.getOrNull() ?: return@launch
+            // Making the account loads the feed again: after that, or it would be replaced.
+            var waited = 0
+            do { delay(1_000); waited++ } while (waited < 20 && !(feedVM.firstLoadDone && feed.posts.isNotEmpty()))
+            feedVM.placeOnTop(post)
+        }
     }
 
     /** Chats: groups and private chats in one list. */
@@ -389,7 +412,10 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
     // A minipod.net link: /u/<npub> opens a private chat with that person (after sign-in);
     // /clip/<id> plays the clip. Handled after the account's chats have reset (LaunchedEffect(pubkey) above).
     val pendingLink by net.minipod.android.core.nostr.AppLink.pending.collectAsState()
-    val feedService: net.minipod.android.core.services.FeedService = koinInject()
+    // An invite opened before there was an account, and MiniPod closed since: it opens again.
+    LaunchedEffect(Unit) {
+        privateStore.invites.pending?.let { net.minipod.android.core.nostr.AppLink.pending.compareAndSet(null, net.minipod.android.core.nostr.AppLink.Short(it)) }
+    }
     LaunchedEffect(pendingLink, signedIn, pubkey) {
         val link = pendingLink ?: return@LaunchedEffect
         showSearch = false
@@ -409,9 +435,28 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
                 signInScope.launch { privateArea.store.loadProfiles(listOf(link.pubkey)) }
                 net.minipod.android.core.nostr.AppLink.pending.value = null
             }
+            is net.minipod.android.core.nostr.AppLink.Short -> {
+                val short = link.link
+                // Kept until there's an account, in case MiniPod is closed before that.
+                if (short.isPrivate) privateStore.invites.pending = short
+                if (short.kind != net.minipod.android.core.ShortLink.Kind.Clip && feedVM.audioPlayer.isFeedPlayback) feedVM.audioPlayer.pause()
+                val found = try {
+                    when (short.kind) {
+                        net.minipod.android.core.ShortLink.Kind.Clip -> net.minipod.android.core.nostr.AppLink.Clip(net.minipod.android.core.ShortLinks.openClip(short.code))
+                        net.minipod.android.core.ShortLink.Kind.Person -> net.minipod.android.core.nostr.AppLink.Person(net.minipod.android.core.ShortLinks.openPerson(short.code))
+                        else -> net.minipod.android.core.nostr.AppLink.Invite(net.minipod.android.core.ShortLinks.open(short))
+                    }
+                } catch (e: net.minipod.android.core.ShortLinks.Trouble) {
+                    if (e !is net.minipod.android.core.ShortLinks.Trouble.Offline) privateStore.invites.pending = null
+                    toasts.show(e.message ?: "Couldn't open the link", ToastType.Error)
+                    null
+                }
+                // Another link may have been tapped meanwhile; that one wins.
+                net.minipod.android.core.nostr.AppLink.pending.compareAndSet(link, found)
+            }
             is net.minipod.android.core.nostr.AppLink.Invite -> {
-                val invite = net.minipod.android.core.InviteLink.parse(link.link)
-                if (invite == null) { net.minipod.android.core.nostr.AppLink.pending.value = null; toasts.show("This link is broken", ToastType.Error); return@LaunchedEffect }
+                val invite = link.link
+                if (signedIn) privateStore.invites.pending = null
                 if (feedVM.audioPlayer.isFeedPlayback) feedVM.audioPlayer.pause()
                 // Signed out: the invite first; its button makes a profile.
                 if (!signedIn) { if (!showSignIn) linkInvite = invite; return@LaunchedEffect }
@@ -526,9 +571,9 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
             add(MPMenuItem("Share", MPIcons.share) { menuPost = null; share(post) })
             add(MPMenuItem("Share as video", Icons.Outlined.Movie) {
                 menuPost = null
-                ClipVideoShare.share(context, post, shareLink(post)) { toasts.show("Couldn't make the video. Try again.", ToastType.Error) }
+                withLink(post) { ClipVideoShare.share(context, post, it) { toasts.show("Couldn't make the video. Try again.", ToastType.Error) } }
             })
-            add(MPMenuItem("Copy link", Icons.Outlined.Link) { menuPost = null; mpCopy(context, shareLink(post)); toasts.show("Link copied", ToastType.Success) })
+            add(MPMenuItem("Copy link", Icons.Outlined.Link) { menuPost = null; withLink(post) { mpCopy(context, it); toasts.show("Link copied", ToastType.Success) } })
             add(MPMenuItem("Not interested", Icons.Outlined.VisibilityOff) {
                 menuPost = null
                 if (expandedId == post.id) { expandedId = null; loosePost = null }
@@ -554,7 +599,7 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
         // Speak → Chats shares the Listen layer's list and player, so it shows for them too.
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (showsListenLayer) 1f else 0f }) {
             MPListenTab(
-                    feedVM, feed, filters, barHidden, openMenu, heardIds.keys, follows, signedIn, pubkey,
+                    { showShareMe = true }, feedVM, feed, filters, barHidden, openMenu, heardIds.keys, follows, signedIn, pubkey,
                     lastUserScroll = { lastUserScroll }, onUserScroll = { lastUserScroll = System.currentTimeMillis() },
                     onBarHidden = { barHidden = it },
                     onMenu = { menuPost = null; barHidden = false; openMenu = if (openMenu == it) null else it },
@@ -627,7 +672,14 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
                 })
                 MPRecordScreen(
                     signedIn, privateArea, friendList, usesSignerApp = keyManager.loginMethod.collectAsState().value.let { it == net.minipod.android.core.auth.LoginMethod.BUNKER || it == net.minipod.android.core.auth.LoginMethod.AMBER },
-                    onFriends = { showFriends = true }, onSignIn = { showSignIn = true }, onPosted = { showRecord = false; tab = "listen" }, onBarHidden = { })
+                    onFriends = { showFriends = true }, onSignIn = { showSignIn = true }, onPosted = {
+                        showRecord = false; tab = "listen"
+                        // A new person's first clip: nobody follows them yet, so next is sending it to family.
+                        if (privateStore.invites.newAccount == pubkey) {
+                            privateStore.invites.newAccount = null
+                            signInScope.launch { delay(900); showShareMe = true }
+                        }
+                    }, onBarHidden = { })
             }
         }
 
@@ -769,7 +821,7 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
         MPProfileOverlays(profile, onReplies = { allReplies = it }, onReply = { replyTo = it }, onAddAccount = { showSignIn = true })
         MPPrivateSheets(privateArea, follows, feedVM.audioPlayer, listenMode, onReport = { report = it })
         MPSheet(true.takeIf { showFriends }, { showFriends = false }) {
-            MPFriendsPage(friendList, privateStore, follows, privateArea.blocked, privateArea.inviteText) { showFriends = false }
+            MPFriendsPage(friendList, privateStore, follows, privateArea.blocked, onShareMe = { showShareMe = true }) { showFriends = false }
         }
         if (askPush) MPPushQuestion(onDone = { askPush = false })
 
@@ -812,7 +864,7 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
             // Who a new account follows from the start (the link's person and MiniPicks, already
             // ticked), then a few more from the feed.
             val invitedBy = (pendingLink as? net.minipod.android.core.nostr.AppLink.Person)?.pubkey
-                ?: (pendingLink as? net.minipod.android.core.nostr.AppLink.Invite)?.let { net.minipod.android.core.InviteLink.parse(it.link)?.from }
+                ?: (pendingLink as? net.minipod.android.core.nostr.AppLink.Invite)?.link?.from
             val suggestions = remember(feed.posts, linkAuthor) {
                 val first = listOfNotNull(
                     linkAuthor?.let { SignInPerson(it.pubkey, it.username, it.avatarUrl) },
@@ -823,9 +875,11 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
             }
             MPSignInScreen(
                 onDone = { closeSignIn() }, suggestions = suggestions, invitedBy = invitedBy,
-                followOnJoin = listOfNotNull(MiniPicksConfig.OWNER_PUBKEY, invitedBy, linkAuthor?.pubkey)
+                followOnJoin = listOfNotNull(MiniPicksConfig.OWNER_PUBKEY, invitedBy, linkAuthor?.pubkey),
+                onCreated = { joined(pendingLink) }
             )
         }
+        MPSheet(true.takeIf { showShareMe }, { showShareMe = false }) { MPShareMePage(keyManager.publicKeyHex.value) { showShareMe = false } }
         MPSheet(linkInvite, {
             linkInvite = null
             if (!signedIn && !actOnInvite) net.minipod.android.core.nostr.AppLink.pending.value = null
@@ -898,6 +952,12 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
 }
 
 private fun net.minipod.android.presentation.components.ToastStore.info(message: String) = show(message, ToastType.Info)
+
+private val linkScope = kotlinx.coroutines.MainScope()
+/** Gets a clip's short link (a moment at most), then shares or copies it. */
+fun mpWithLink(post: AudioPost, relays: List<String>, action: (String) -> Unit) {
+    linkScope.launch { action(ClipLink.short(post, relays)) }
+}
 
 fun mpShare(context: Context, text: String) {
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
@@ -981,6 +1041,7 @@ fun rememberBarScroll(onHidden: (Boolean) -> Unit, atTop: () -> Boolean = { fals
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MPListenTab(
+    onShareMe: () -> Unit,
     feedVM: FeedViewModel, feed: FeedUiState, filters: MPClipFilters, barHidden: Boolean, openMenu: String?,
     heard: Set<String>, follows: Set<String>, signedIn: Boolean, pubkey: String,
     lastUserScroll: () -> Long, onUserScroll: () -> Unit, onBarHidden: (Boolean) -> Unit,
@@ -1084,7 +1145,12 @@ private fun MPListenTab(
                             if (failed) "Couldn't load the feed" else "Nothing here yet",
                             if (failed) feed.error else if (needsFollows) "Follow people from their cards or profiles, and their clips show here." else null,
                             Modifier.padding(top = 80.dp)
-                        ) { MPGlassButton("Try again") { feedVM.retryLoad() } }
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                MPGlassButton("Try again") { feedVM.retryLoad() }
+                                if (!failed && signedIn) MPGlassButton("Share with family", icon = androidx.compose.material.icons.Icons.Outlined.Share, onClick = onShareMe)
+                            }
+                        }
                     }
                     else -> {
                         // No "you've heard every MiniPick" banner; the cards speak for themselves.

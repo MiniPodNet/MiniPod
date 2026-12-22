@@ -60,8 +60,12 @@ class MainActivity : FragmentActivity() {
 
     /** A tapped notification opens Chats; a minipod.net link opens its clip or person. */
     private fun openPrivateIfAsked(intent: android.content.Intent?) {
+        // Test builds only (never in the store): use a link server on the developer's Mac.
+        if (packageName.endsWith(".preview")) intent?.getStringExtra("mpLinkServer")?.let { net.minipod.android.core.ShortLinks.server = "$it/api/links" }
         if (intent?.action == android.content.Intent.ACTION_VIEW) {
             net.minipod.android.core.nostr.AppLink.parse(intent.data)?.let { net.minipod.android.core.nostr.AppLink.pending.value = it }
+            // Handled once: turning the phone doesn't open it again.
+            intent.data = null
         }
         if (intent?.getBooleanExtra(net.minipod.android.core.push.PushNotifications.EXTRA_OPEN_PRIVATE, false) == true) {
             net.minipod.android.core.push.PushNotifications.openPrivate.value = true
@@ -71,6 +75,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         net.minipod.android.core.auth.SignerPrompt.current = signerPrompt
+        net.minipod.android.core.ShortLinks.prefs = getSharedPreferences("minipod.shortLinks", MODE_PRIVATE)
         openPrivateIfAsked(intent)
         net.minipod.android.core.InstallInvite.check(
             this,

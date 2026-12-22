@@ -61,7 +61,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import net.minipod.android.core.auth.KeyManager
-import net.minipod.android.core.nostr.ClipLink
 import net.minipod.android.core.nostr.MPDeletedClips
 import net.minipod.android.core.nostr.MPReportedClips
 import net.minipod.android.core.nostr.NostrActions
@@ -338,7 +337,7 @@ fun MPProfileOverlays(state: MPProfileState, onReplies: (AudioPost) -> Unit, onR
     val playback by player.rememberPlaybackKeys()
     val scope = rememberCoroutineScope()
     val me by keyManager.publicKeyHex.collectAsState()
-    fun link(post: AudioPost) = ClipLink.url(post.id, relayPool.activeRelayUrls, post.pubkey, post.nostrEvent?.kind)
+    fun withLink(post: AudioPost, action: (String) -> Unit) = mpWithLink(post, relayPool.activeRelayUrls, action)
 
     MPSheet(state.expanded, { state.expanded = null }) { shown ->
         val found = state.find(shown.id) ?: shown
@@ -353,8 +352,8 @@ fun MPProfileOverlays(state: MPProfileState, onReplies: (AudioPost) -> Unit, onR
     }
     MPChoiceSheet(state.more, { state.more = null }, { it.title.ifBlank { "Voice note" } }, { null }) { post ->
         buildList {
-            add(MPChoice("Share") { mpShare(context, link(post)) })
-            add(MPChoice("Copy link") { mpCopy(context, link(post)); toasts.show("Link copied", ToastType.Success) })
+            add(MPChoice("Share") { withLink(post) { mpShare(context, it) } })
+            add(MPChoice("Copy link") { withLink(post) { mpCopy(context, it); toasts.show("Link copied", ToastType.Success) } })
             if (post.pubkey == me) add(MPChoice("Delete clip", destructive = true) { state.deleting = post })
         }
     }

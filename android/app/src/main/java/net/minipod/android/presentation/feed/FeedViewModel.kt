@@ -884,6 +884,16 @@ class FeedViewModel(
         loadEngagement(listOf(post.id))
     }
 
+    /** Puts a clip first without playing it. */
+    fun placeOnTop(post: AudioPost) {
+        if (state.posts.any { it.id == post.id }) return
+        val current = state.posts.getOrNull(state.currentIndex)?.id
+        onTop += post.id
+        placed[post.id] = maxOf(System.currentTimeMillis() / 1000.0, state.posts.maxOfOrNull(::placeOf) ?: 0.0) + 1
+        update { s -> (listOf(post) + s.posts).let { l -> s.copy(posts = l, currentIndex = l.indexOfFirst { it.id == current }.coerceAtLeast(0), status = FeedStatus.Loaded) } }
+        loadEngagement(listOf(post.id))
+    }
+
     /** The first load has finished, so a clip put on top now won't be replaced by it. */
     val firstLoadDone: Boolean
         get() = firstFetch == null && state.status != FeedStatus.Idle && state.status != FeedStatus.Loading

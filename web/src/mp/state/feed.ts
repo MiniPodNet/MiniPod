@@ -545,6 +545,21 @@ export async function openLinkClip(id: string) {
   playCurrent()
 }
 
+/** Someone new joined from this person's link: their latest clip comes first on Home (it isn't started). */
+export async function putInviterOnTop(pubkey: string) {
+  const events = await pool.query([{ kinds: [1222], authors: [pubkey], limit: 5 }], { timeout: 7000, quorum: 1 }).catch(() => [])
+  const clip = events.sort((a, b) => b.created_at - a.created_at).map(clipFrom).find(c => !!c)
+  if (!clip) return
+  want([clip.pubkey])
+  // Making the account loads the feed again: after that, or it would be replaced.
+  await new Promise(r => setTimeout(r, 1000))
+  for (let i = 0; i < 80 && get().status === 'loading'; i++) await new Promise(r => setTimeout(r, 250))
+  if (get().clips.some(c => c.id === clip.id)) return
+  const playing = get().currentId
+  putOnTop(clip)
+  set({ status: 'loaded', ...(playing ? { currentId: playing } : {}) })
+}
+
 /** A clip found in search or by Ask: it plays at the top of Home. */
 export function playClip(clip: Clip) {
   if (get().clips.some(c => c.id === clip.id)) set({ currentId: clip.id })

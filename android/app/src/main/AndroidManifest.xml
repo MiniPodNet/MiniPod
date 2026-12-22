@@ -64,7 +64,10 @@
                 <data android:host="minipod.net" />
                 <data android:pathPrefix="/clip/" />
                 <data android:pathPrefix="/u/" />
-                <data android:pathPrefix="/i/" />
+                <data android:pathPrefix="/c/" />
+                <data android:pathPrefix="/p/" />
+                <data android:pathPrefix="/n/" />
+                <data android:pathPrefix="/g/" />
             </intent-filter>
             <!-- minipod://u/<npub>: the "I have MiniPod" button on the invite page. -->
             <intent-filter>
@@ -73,7 +76,10 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="minipod" android:host="u" />
                 <data android:scheme="minipod" android:host="clip" />
-                <data android:scheme="minipod" android:host="i" />
+                <data android:scheme="minipod" android:host="c" />
+                <data android:scheme="minipod" android:host="p" />
+                <data android:scheme="minipod" android:host="n" />
+                <data android:scheme="minipod" android:host="g" />
             </intent-filter>
         </activity>
 

@@ -1,5 +1,6 @@
 package net.minipod.android
 
+import net.minipod.android.core.ShortLink
 import net.minipod.android.core.nostr.AppLink
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -21,5 +22,15 @@ class AppLinkReferrerTest {
         for (text in listOf(null, "", "utm_source=google-play&utm_medium=organic", "invite=", "invite=npub1nonsense", "notinvite=$npub")) {
             assertNull(text, AppLink.fromReferrer(text))
         }
+    }
+
+    @Test
+    fun findsAShortLink() {
+        val link = ShortLink(ShortLink.Kind.Note, "w3bmILChtia", "x9pmag8YEkkmVH2sAmAoYQ")
+        val once = java.net.URLEncoder.encode(link.url, "UTF-8")
+        for (text in listOf("invite=${link.url}", "invite=$once", "invite%3D${java.net.URLEncoder.encode(once, "UTF-8")}", "utm_source=x&invite=$once&utm_medium=y")) {
+            assertEquals(text, AppLink.Short(link), AppLink.fromReferrer(text))
+        }
+        assertNull(AppLink.fromReferrer("invite=https://minipod.net.evil.example/n/w3bmILChtia#x9pmag8YEkkmVH2sAmAoYQ"))
     }
 }
