@@ -3,8 +3,8 @@
 // and who you accepted. Nothing here is published.
 import { toast } from './app'
 import { create } from 'zustand'
-import { fetchMessages, GROUP_FULL, loadVoiceNote, MAX_PARTICIPANTS, reactionKey, roomKey, sendJoinRequest, sendReaction, sendToFriends, sendVoiceNote, sendZapNote, shareEarlierNotes, type ChatZap, type FriendsClip, type Inbox, type Message } from '../core/private'
-import { inviteFile, moveGroupInvites, ownInvite, type Invite } from '../core/invite'
+import { fetchMessages, GROUP_FULL, loadVoiceNote, MAX_PARTICIPANTS, reactionKey, roomKey, sendJoined, sendJoinRequest, sendReaction, sendToFriends, sendVoiceNote, sendZapNote, shareEarlierNotes, type ChatZap, type FriendsClip, type Inbox, type Message } from '../core/private'
+import { inviteFile, moveGroupInvites, ownInvite, peekPendingInvite, stopInvite, type Invite } from '../core/invite'
 import { sidePlayer } from '../core/player'
 import { GROUP_PREFIX, marmot, wipeMarmot } from '../core/marmot'
 import { getWallet, payWithWallet, plainInvoice } from '../core/zap'
@@ -174,15 +174,18 @@ function add(pk: string, found: Inbox) {
 }
 
 /** Someone answered a link you made: they're no longer a stranger, and the note from the link joins
- *  your chat with them, so it reads as it happened. Only links still working count (7 days). */
+ *  your chat with them, so it reads as it happened. Only links still working count (7 days). A note's
+ *  link is for one person, so their first reply also closes it. */
 function answeredInvites(pk: string, found: Message[]) {
   const s = useChats.getState()
   const accepted = new Set(s.accepted)
   const extra: Message[] = []
   for (const m of found) {
-    if (!m.invite || m.join || m.sender === pk || accepted.has(m.sender)) continue
+    if (!m.invite || m.join || m.sender === pk) continue
     const mine = ownInvite(pk, m.invite)
     if (!mine || mine.group) continue
+    if (!m.joined) stopInvite(pk, mine.id, true)
+    if (accepted.has(m.sender)) continue
     accepted.add(m.sender)
     if (mine.note) extra.push(inviteNote(mine.id, pk, m.sender, mine.note, mine.createdAt))
   }
@@ -262,7 +265,7 @@ const groupKey = (m: Message) => m.groupId ?? 'room:' + roomKey(m)
 export function conversations(s: Chats): Conversation[] {
   const by = new Map<string, Message[]>()
   for (const m of s.messages) {
-    if (isGroupMsg(m) || isFriendsClip(m, s) || m.join || !m.participants.includes(s.owner)) continue
+    if (isGroupMsg(m) || isFriendsClip(m, s) || m.join || m.joined || !m.participants.includes(s.owner)) continue
     const peer = m.participants.find(p => p !== s.owner)
     if (!peer) continue
     by.set(peer, [...(by.get(peer) ?? []), m])
@@ -543,6 +546,31 @@ export function joinRequests(s: Chats): { m: Message; group: Group }[] {
       return [{ m, group }]
     })
 }
+/** People who joined MiniPod from a link of yours, newest first. A few at most: your public link is
+ *  public, so strangers could send these too. */
+export function joinedFromLinks(s: Chats): Message[] {
+  const seen = new Set<string>()
+  return s.messages.filter(m => {
+    if (!m.joined || m.sender === s.owner || s.doneJoins.has(m.id) || blocked.has(m.sender) || now() - m.createdAt > 30 * 86400 || seen.has(m.sender)) return false
+    seen.add(m.sender)
+    return true
+  }).slice(0, 3)
+}
+/** Says yes to someone: their notes come to Chats, not Requests. */
+export function acceptPerson(pubkey: string) {
+  useChats.setState({ accepted: new Set([...useChats.getState().accepted, pubkey]) })
+  persist()
+}
+
+/** A new account made from someone's link lets that person know. (For a group, asking to join does it.) */
+export async function tellInviter(inviter: string) {
+  const inv = peekPendingInvite()?.inv
+  if (inv?.group) return
+  for (let i = 0; i < 2; i++) {
+    try { if (await sendJoined(inviter, inv?.from === inviter ? inv.id : undefined)) return } catch { /* tried once more */ }
+    await new Promise(r => setTimeout(r, 4000))
+  }
+}
 export function doneWithJoin(id: string) {
   const s = useChats.getState()
   useChats.setState({ doneJoins: new Set([...s.doneJoins, id]) })
@@ -583,7 +611,7 @@ export async function sendToOpen(audio: Blob, duration: number) {
   if (answers) opts = { ...opts, replyTo: answers.id, aboutClip: answers.clipId }
   // The first answer to someone's link says which link, so their app knows who you are.
   const link = s.open.kind === 'person' ? s.messages.find(m => m.fromInvite && m.sender === s.open!.id) : undefined
-  if (link && !s.messages.some(m => m.sender === s.owner && m.participants.includes(link.sender))) opts = { ...opts, invite: link.id.split('-')[1] }
+  if (link && !s.messages.some(m => m.sender === s.owner && !m.joined && m.participants.includes(link.sender))) opts = { ...opts, invite: link.id.split('-')[1] }
   if (recipients.length + 1 > MAX_PARTICIPANTS) throw new Error(GROUP_FULL)
   // Everything below waits (relays, uploads, Marmot), and someone may switch accounts meanwhile:
   // a result is only kept while the account that sent it is still the one in use.

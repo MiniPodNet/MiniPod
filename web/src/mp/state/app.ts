@@ -1,4 +1,5 @@
 // What's on screen: theme, tab, open sheets, toasts.
+import type { Invite } from '../core/invite'
 import { create } from 'zustand'
 import type { Clip } from '../core/posts'
 import { load, save } from '../core/storage'
@@ -25,7 +26,8 @@ export type Sheet =
   | { type: 'pickPeople'; group: boolean; addTo?: string }
   | { type: 'groupInfo'; id: string }
   | { type: 'chatRequests' }
-  | { type: 'linkInvite'; link: string }
+  | { type: 'linkInvite'; inv: Invite }
+  | { type: 'shareMe' }
   | { type: 'friends' }
   | { type: 'addFriends' }
   | { type: 'askConsent'; onYes: () => void }

@@ -96,6 +96,28 @@ test('an invite without a profile, and a broken one, still open', async () => {
   assert.match(html, /<title>MiniPod</)
 })
 
+test('short links: previews name the maker, never the note, and stop once closed', async () => {
+  answers = (_, f) => (f.kinds?.[0] === 0 ? [profile({ name: 'Sam\u202e <b>' })] : f.ids ? [real] : [])
+  const post = (body, method = 'POST', path = '') => fetch(`http://localhost:${PORT}/api/links${path}`, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  const { signedText } = await import('./links.mjs')
+  const secret = '5'.repeat(64), body = 'A'.repeat(200), off = createHash('sha256').update(secret).digest('hex')
+  const auth = signed({ kind: 27235, created_at: Math.floor(Date.now() / 1000), tags: [['u', 'https://minipod.net/api/links'], ['method', 'POST'], ['payload', signedText('n', body, off)]] })
+  const { code } = await (await post({ kind: 'n', body, off, auth })).json()
+  const { r, html } = await get(`/n/${code}`)
+  assert.match(html, /og:title" content="Sam &lt;b&gt; sent you a voice note"/)
+  assert.equal(r.headers.get('referrer-policy'), 'no-referrer')
+  assert.equal(r.headers.get('x-robots-tag'), 'noindex')
+  assert.equal(count(html, body), 0)
+  assert.match((await get(`/g/${code}`)).html, /<title>MiniPod</)
+  assert.equal((await post({ key: secret }, 'DELETE', `/${code}`)).status, 204)
+  assert.match((await get(`/n/${code}`)).html, /<title>MiniPod</)
+  const clip = await (await post({ kind: 'c', id: real.id, author: pubkey, eventKind: 1222, relays: [] })).json()
+  const page = (await get(`/c/${clip.code}`)).html
+  assert.match(page, /<title>Real title/)
+  assert.equal(count(page, 'og:audio'), 0)
+  assert.equal((await get('/c/%')).r.status, 400)
+})
+
 test('phones are told which app opens the links', async () => {
   for (const [path, expected] of [['apple-app-site-association', '9AU6893FRB.net.minipod.ios'], ['assetlinks.json', 'net.minipod.android']]) {
     const { r, html } = await get(`/.well-known/${path}`)

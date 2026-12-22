@@ -3,12 +3,13 @@ import { useEffect, useRef } from 'react'
 import { Bell, House, MessagesSquare, Settings as Gear, Sparkles, User, X } from 'lucide-react'
 import { feedPlayer } from '../core/player'
 import { pubkeyFrom } from '../core/nostr'
-import { keepPendingInvite, parseInvite, peekPendingInvite, takePendingLink } from '../core/invite'
+import { dropPendingInvite, isInviteLink, keepPendingInvite, openInviteLink, peekPendingInvite, tidyInvites } from '../core/invite'
+import { LinkError, openClipLink, openPersonLink, readShortLink } from '../core/links'
 import { openChat, startChats, useChats, useChatsUnheard } from '../state/chats'
 import { AskPage } from './Ask'
 import { ChatsPage } from './Chats'
-import { openSheet, useApp, type Tab } from '../state/app'
-import { signedIn, useAuth } from '../state/auth'
+import { openSheet, toast, useApp, type Tab } from '../state/app'
+import { me, signedIn, useAuth } from '../state/auth'
 import { loadFeed, openLinkClip, play, skip, startQuiet, useFeed } from '../state/feed'
 import { nip19 } from 'nostr-tools'
 import { startNotifications, useNotifications } from '../state/notifications'
@@ -35,32 +36,49 @@ let pendingPerson: string | null = (() => {
   try { return pubkeyFrom(decodeURIComponent(m[1])) } catch { return null }
 })()
 
-// An invite link with a note or a group (/i/npub…#…). It waits in this browser until there's an
-// account, then opens. The address bar loses the private part straight away.
-if (location.pathname.startsWith('/i/')) {
-  if (parseInvite(location.href)) keepPendingInvite(location.href)
+// A short link. One with a note or a group waits in this browser until there's an account, then opens.
+// The address bar (and the browser's history) loses the key straight away.
+const pendingShort = readShortLink(location.href)
+if (/^\/[cpng]\//.test(location.pathname)) {
+  if (isInviteLink(location.href)) keepPendingInvite(location.href)
   history.replaceState({}, '', '/app')
+}
+const say = (e: unknown) => toast(e instanceof LinkError ? e.message : "Couldn't open the link. Try again", 'error')
+/** A public short link, opened by someone signed in: the clip plays, or the person's page opens. */
+async function openPublicLink() {
+  try {
+    if (pendingShort?.kind === 'c') await openLinkClip((await openClipLink(pendingShort.code)).id)
+    else if (pendingShort?.kind === 'p') openSheet({ type: 'person', pubkey: await openPersonLink(pendingShort.code) })
+  } catch (e) { say(e) }
 }
 
 /** A shared clip link (/app?clip=nevent…): it plays at the top of Home. */
+let clipAuthor: string | undefined
+/** They came from a clip's page: they join first, then hear all of it. */
+const joinFirst = new URLSearchParams(location.search).has('join')
 const pendingClip: string | null = (() => {
   const q = new URLSearchParams(location.search).get('clip')
   if (!q) return null
   history.replaceState({}, '', '/app')
   try {
     const d = nip19.decode(q.replace(/^nostr:/, ''))
+    if (d.type === 'nevent') clipAuthor = d.data.author
     return d.type === 'nevent' ? d.data.id : d.type === 'note' ? d.data : null
   } catch { return /^[0-9a-f]{64}$/i.test(q) ? q.toLowerCase() : null }
 })()
 
 let askedForInvite = false
+let clipWaits = !!pendingClip && joinFirst
+let opening = false
 let begun = false
 function begin() {
   if (begun) return
   begun = true
+  document.title = 'MiniPod'   // a link's page had its own
   if (pendingPerson) startQuiet()
   void loadFeed()
-  if (pendingClip) void openLinkClip(pendingClip)
+  if (pendingClip && !clipWaits) void openLinkClip(pendingClip)
+  void openPublicLink()
   startNotifications()
   startChats()
 }
@@ -82,15 +100,36 @@ export function MiniPodApp() {
   // (It waits for the sign-in sheet to close, which happens just after the account is made.)
   const signingIn = useApp(s => s.sheets.some(x => x.type === 'signIn'))
   useEffect(() => {
-    const inv = peekPendingInvite()
-    if (!inv || signingIn) return
+    const waiting = peekPendingInvite()
+    if (!waiting || signingIn || opening) return
     // Asked once: someone who closes it can look around first, and the invite still waits.
-    if (!pubkey) { if (!askedForInvite) { askedForInvite = true; openSheet({ type: 'signIn', invitedBy: inv.from }) } return }
-    const link = takePendingLink()
-    if (!link) return
-    useApp.getState().setTab('chats')
-    openSheet({ type: 'linkInvite', link })
+    if (!pubkey && askedForInvite) return
+    opening = true
+    void (async () => {
+      try {
+        const inv = waiting.inv ?? await openInviteLink(waiting.link)
+        // Opened before asking them to join, so the page says who invited them.
+        if (!me()) { keepPendingInvite(waiting.link, inv); askedForInvite = true; openSheet({ type: 'signIn', invitedBy: inv.from }); return }
+        dropPendingInvite()
+        useApp.getState().setTab('chats')
+        openSheet({ type: 'linkInvite', inv })
+      } catch (e) {
+        // Offline: it's tried again next time MiniPod opens.
+        if (!(e instanceof LinkError && e.why === 'offline')) dropPendingInvite()
+        say(e)
+      } finally { opening = false }
+    })()
   }, [pubkey, signingIn])
+  // From a clip's page: an account first, then the whole clip.
+  const askedForClip = useRef(false)
+  useEffect(() => {
+    if (!clipWaits || signingIn || !pendingClip) return
+    if (!pubkey) { if (!askedForClip.current) { askedForClip.current = true; openSheet({ type: 'signIn', linkAuthor: clipAuthor }) } return }
+    clipWaits = false
+    void openLinkClip(pendingClip)
+  }, [pubkey, signingIn])
+  // Links that ended while MiniPod was closed.
+  useEffect(() => { if (pubkey) void tidyInvites(pubkey) }, [pubkey])
   // An invite link: sign in first, then open the chat with that person.
   useEffect(() => {
     if (!pendingPerson) return
@@ -165,32 +204,32 @@ export function MiniPodApp() {
 /** The phone's Back gesture closes whatever is open on top, instead of leaving MiniPod. */
 function useBackButton() {
   const depth = useApp(s => s.sheets.length + (s.expanded ? 1 : 0) + (s.search ? 1 : 0))
-  const pushed = useRef(0)
-  const ignore = useRef(0)
-  useEffect(() => {
-    if (depth > pushed.current) { history.pushState({ mp: depth }, ''); pushed.current = depth }
-    else if (depth < pushed.current) {
-      const back = pushed.current - depth
-      pushed.current = depth
-      ignore.current++
-      history.go(-back)
+  const moving = useRef(0)
+  // Each entry says how much was open when it was added. Where the browser really is gets read every
+  // time: a sheet that closes as another opens would throw a count off, and Back would leave MiniPod.
+  const sync = useRef(() => {
+    if (moving.current) return
+    const at = Number((history.state as { mp?: number } | null)?.mp ?? 0), open = openCount()
+    if (at < open) history.pushState({ mp: open }, '')
+    else if (at > open) {
+      moving.current = window.setTimeout(() => { moving.current = 0 }, 1000)
+      history.back()
     }
-  }, [depth])
+  })
+  useEffect(() => sync.current(), [depth])
   useEffect(() => {
     const pop = () => {
-      if (ignore.current) { ignore.current--; return }
+      if (moving.current) { clearTimeout(moving.current); moving.current = 0; sync.current(); return }
       const s = useApp.getState()
-      const open = s.sheets.length + (s.expanded ? 1 : 0) + (s.search ? 1 : 0)
-      if (!open) return
-      pushed.current = open - 1
       if (s.sheets.length) s.close()
       else if (s.search) s.set({ search: false })
-      else s.set({ expanded: null })
+      else if (s.expanded) s.set({ expanded: null })
     }
     window.addEventListener('popstate', pop)
     return () => window.removeEventListener('popstate', pop)
   }, [])
 }
+const openCount = () => { const s = useApp.getState(); return s.sheets.length + (s.expanded ? 1 : 0) + (s.search ? 1 : 0) }
 
 function useKeys() {
   useEffect(() => {

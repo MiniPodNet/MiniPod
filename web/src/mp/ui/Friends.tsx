@@ -11,7 +11,7 @@ import { addFriends, FRIENDS_FULL, FRIENDS_LIMIT, removeFriend, useFriends } fro
 import { blocked, useList } from '../state/lists'
 import { nameOf, profileOf, searchPeople, usePerson, want, type Profile } from '../state/people'
 import { useSocial } from '../state/social'
-import { chatName, shareInvite } from './Chats'
+import { chatName } from './Chats'
 import { Avatar, cx, Spinner } from './kit'
 import { Sheet } from './Sheet'
 
@@ -29,7 +29,7 @@ export function FriendsSheet() {
       <div className="stack" style={{ gap: 14, padding: '4px 2px 30px' }}>
         <p className="dim" style={{ fontSize: 15.5 }}>Only they hear the clips you send to Friends. Nobody is told when you add or remove them.</p>
         <button type="button" className="btn signal press" onClick={() => openSheet({ type: 'addFriends' })}><Plus size={18} strokeWidth={2.6} /> Add friends</button>
-        <button type="button" className="btn glass press" onClick={() => void shareInvite()}><Share size={17} /> Invite someone new</button>
+        <button type="button" className="btn glass press" onClick={() => openSheet({ type: 'shareMe' })}><Share size={17} /> Invite someone new</button>
         {friends.length > 0 && <>
           <div className="panel" style={{ padding: '0 4px 0 14px' }}>
             {friends.map((pk, i) => <FriendRow key={pk} pubkey={pk} first={!i} saving={saving} />)}

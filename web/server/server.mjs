@@ -5,7 +5,7 @@
 // execute JS, so link previews only work if the meta tags are in the HTML we
 // send — this server resolves the clip event from its relay hints and swaps
 // the og:defaults block in index.html before responding. What relays send back
-// is checked first (server/untrusted.mjs). Invites (/u/<npub>) get the inviter's
+// is checked first (server/untrusted.mjs). Short links are in server/links.mjs. Invites (/u/<npub>) get the inviter's
 // name the same way, and the two /.well-known files that let phones open
 // MiniPod from a link come from here too. Requires Node >= 22 (global
 // WebSocket); the Dockerfile bundles this into one file with its one library.
@@ -18,10 +18,17 @@ import { readFile, stat } from 'node:fs/promises'
 import { extname, join, normalize, resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isSignedEvent, safeRelayHints } from './untrusted.mjs'
+import { firestoreStore, linksApi, memoryStore } from './links.mjs'
 
 const PORT = Number(process.env.PORT) || 8080
 const DIST_DIR = resolve(process.env.DIST_DIR || join(dirname(fileURLToPath(import.meta.url)), '..', 'dist'))
 const SITE_ORIGIN = process.env.SITE_ORIGIN || 'https://minipod.net'
+
+// Short links live in Firestore when LINKS_PROJECT names the Google project; otherwise in memory (tests).
+const links = linksApi({
+  store: process.env.LINKS_PROJECT ? firestoreStore({ project: process.env.LINKS_PROJECT }) : memoryStore(),
+  origin: SITE_ORIGIN,
+})
 
 const RELAY_QUERY_TIMEOUT_MS = 3500
 const MAX_RELAYS_PER_LOOKUP = 6
@@ -43,7 +50,7 @@ const DEFAULT_RELAYS = [
 // Lets iPhones open these links in MiniPod (Apple team + bundle id).
 const APPLE_APP_LINKS = JSON.stringify({
   applinks: {
-    details: [{ appIDs: ['9AU6893FRB.net.minipod.ios'], components: [{ '/': '/clip/*' }, { '/': '/u/*' }, { '/': '/i/*' }] }],
+    details: [{ appIDs: ['9AU6893FRB.net.minipod.ios'], components: ['clip', 'u', 'c', 'n', 'g', 'p'].map((p) => ({ '/': `/${p}/*` })) }],
   },
 })
 // Lets Android phones do the same: the certificates MiniPod is signed with. Google Play signs the
@@ -265,53 +272,6 @@ async function relaysForPointer(pointer) {
 // Clip metadata -> OG tags
 // ---------------------------------------------------------------------------
 
-const AUDIO_EXTENSIONS = ['.mp3', '.m4a', '.aac', '.wav', '.ogg', '.oga', '.opus', '.flac', '.webm', '.mp4']
-const NON_AUDIO_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.avif', '.svg', '.pdf', '.html', '.mov']
-
-function extractAudioUrl(event) {
-  const tags = Array.isArray(event.tags) ? event.tags : []
-  const candidates = []
-  for (const tag of tags) {
-    const key = String(tag[0] || '').toLowerCase()
-    if ((key === 'url' || key === 'audio' || key === 'r' || key === 'u') && tag[1]) {
-      candidates.push({ value: String(tag[1]), explicit: true })
-    } else if (key === 'imeta') {
-      for (const part of tag.slice(1)) {
-        const match = String(part).match(/https?:\/\/[^\s"'<>]+/)
-        if (match) candidates.push({ value: match[0], explicit: true })
-      }
-    }
-  }
-  for (const match of String(event.content || '').matchAll(/https?:\/\/[^\s"'<>]+/g)) {
-    candidates.push({ value: match[0], explicit: false })
-  }
-  for (const { value, explicit } of candidates) {
-    let url
-    try {
-      url = new URL(value.replace(/[.,;:!?)\]}"']+$/, ''))
-    } catch {
-      continue
-    }
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') continue
-    const path = url.pathname.toLowerCase()
-    if (NON_AUDIO_EXTENSIONS.some((ext) => path.endsWith(ext))) continue
-    if (AUDIO_EXTENSIONS.some((ext) => path.endsWith(ext))) return url.href
-    if (event.kind === 1222 && explicit) return url.href
-  }
-  return undefined
-}
-
-function audioMimeFor(url) {
-  const path = (() => {
-    try { return new URL(url).pathname.toLowerCase() } catch { return '' }
-  })()
-  if (path.endsWith('.m4a') || path.endsWith('.mp4')) return 'audio/mp4'
-  if (path.endsWith('.wav')) return 'audio/wav'
-  if (path.endsWith('.ogg') || path.endsWith('.oga') || path.endsWith('.opus')) return 'audio/ogg'
-  if (path.endsWith('.webm')) return 'audio/webm'
-  return 'audio/mpeg'
-}
-
 const escapeHtml = (value) => String(value)
   .replaceAll('&', '&amp;')
   .replaceAll('<', '&lt;')
@@ -325,12 +285,13 @@ function describeClip(event, authorName) {
   const text = String(event.content || '').replace(/https?:\/\/[^\s"'<>]+/g, '').trim()
   if (text) return text.slice(0, 200)
   return authorName
-    ? `Listen to this voice post by ${authorName} on MiniPod.`
+    ? `Listen to ${authorName} on MiniPod.`
     : 'Listen to this voice post on MiniPod.'
 }
 
-async function resolveClipMeta(identifier) {
-  const pointer = decodeClipIdentifier(identifier)
+// `known`: the clip behind a short link, already decoded; `page` is that link's path.
+async function resolveClipMeta(identifier, known = null, page = `clip/${identifier}`) {
+  const pointer = known ?? decodeClipIdentifier(identifier)
   if (!pointer) return null
 
   const relays = await relaysForPointer(pointer)
@@ -356,10 +317,9 @@ async function resolveClipMeta(identifier) {
   const picture = typeof profile.picture === 'string' && profile.picture.startsWith('https://')
     ? profile.picture
     : `${SITE_ORIGIN}/pwa-512x512.png`
-  const audioUrl = extractAudioUrl(event)
 
   const fullTitle = authorName ? `${title} — ${authorName} on MiniPod` : `${title} — MiniPod`
-  const canonical = `${SITE_ORIGIN}/clip/${identifier}`
+  const canonical = `${SITE_ORIGIN}/${page}`
 
   const lines = [
     `<meta property="og:site_name" content="MiniPod" />`,
@@ -373,10 +333,7 @@ async function resolveClipMeta(identifier) {
     `<meta name="twitter:description" content="${escapeHtml(describeClip(event, authorName))}" />`,
     `<meta name="twitter:image" content="${escapeHtml(picture)}" />`,
   ]
-  if (audioUrl && audioUrl.startsWith('https://')) {
-    lines.push(`<meta property="og:audio" content="${escapeHtml(audioUrl)}" />`)
-    lines.push(`<meta property="og:audio:type" content="${audioMimeFor(audioUrl)}" />`)
-  }
+  // No og:audio: the page lets people hear the start and asks them to join for the rest.
 
   return { metaBlock: lines.join('\n    '), pageTitle: fullTitle }
 }
@@ -396,23 +353,32 @@ function decodeNpub(text) {
   }
 }
 
-// path: 'u' (profile invite) or 'i' (an invite with a voice note or a group; the rest is after #, never sent here)
-async function resolveInviteMeta(npub, path = 'u') {
-  const pubkey = decodeNpub(npub)
+// Control characters and text-direction tricks can make a name read as something else.
+const plainName = (text) => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '').trim().slice(0, 40)
+
+const INVITES = {
+  u: ['invited you to MiniPod', 'You’re invited to MiniPod', 'Talk with your voice. Free, no email, no phone number.'],
+  p: ['is on MiniPod', 'Someone is on MiniPod', 'Hear their voice and talk with them. Free, no email, no phone number.'],
+  n: ['sent you a voice note', 'Someone sent you a voice note', 'Join MiniPod to listen. Free, no email, no phone number.'],
+  g: ['invited you to a private group', 'You’re invited to a private group', 'Join MiniPod to talk with them. Free, no email, no phone number.'],
+}
+
+// path: which kind of link; page: its address (never the part after #, which never gets here).
+async function resolveInviteMeta(pubkey, path, page) {
   if (!pubkey) return null
   const event = await fetchFirstEvent(DEFAULT_RELAYS, { kinds: [0], authors: [pubkey], limit: 1 }, RELAY_QUERY_TIMEOUT_MS)
   let profile = {}
   try { profile = JSON.parse(event.content) ?? {} } catch { /* no profile: the invite still works */ }
-  const name = [profile.display_name, profile.name].find((n) => typeof n === 'string' && n.trim())?.trim().slice(0, 40)
-  const title = name ? `${name} invited you to MiniPod` : 'You’re invited to MiniPod'
-  const description = path === 'i' ? 'Tap to open their invite. Free, no email, no phone number.' : 'Talk with your voice. Free, no email, no phone number.'
+  const name = [profile.display_name, profile.name].map((n) => (typeof n === 'string' ? plainName(n) : '')).find(Boolean)
+  const [does, nobody, description] = INVITES[path]
+  const title = name ? `${name} ${does}` : nobody
   const picture = typeof profile.picture === 'string' && profile.picture.startsWith('https://')
     ? profile.picture
     : `${SITE_ORIGIN}/pwa-512x512.png`
   const metaBlock = [
     `<meta property="og:site_name" content="MiniPod" />`,
     `<meta property="og:type" content="website" />`,
-    `<meta property="og:url" content="${SITE_ORIGIN}/${path}/${escapeHtml(npub)}" />`,
+    `<meta property="og:url" content="${SITE_ORIGIN}/${escapeHtml(page)}" />`,
     `<meta property="og:title" content="${escapeHtml(title)}" />`,
     `<meta property="og:description" content="${escapeHtml(description)}" />`,
     `<meta property="og:image" content="${escapeHtml(picture)}" />`,
@@ -472,24 +438,32 @@ function sendHtml(res, html) {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-cache',
     'Content-Security-Policy': contentSecurityPolicy,
+    // A link's address never travels to another site.
+    'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff',
   })
   res.end(html)
 }
 
-// kind: 'clip', 'u' or 'i' (invites)
-async function servePreviewPage(res, kind, identifier) {
+// kind: 'clip' or 'u' (long links), or a short one: 'c' clip, 'p' person, 'n' voice note, 'g' group
+async function servePreviewPage(req, res, kind, identifier) {
   const baseHtml = await loadIndexHtml()
-  if (!identifier || identifier.length > 512) {
-    sendHtml(res, baseHtml)
-    return
+  // Whatever is wrong with a link, the page itself still opens and says so.
+  if (!identifier || identifier.length > 512) return sendHtml(res, baseHtml)
+  let meta = null
+  if (kind === 'clip') meta = await cachedMeta(`clip/${identifier}`, () => resolveClipMeta(identifier))
+  else if (kind === 'u') meta = await cachedMeta(`u/${identifier}`, () => resolveInviteMeta(decodeNpub(identifier), 'u', `u/${identifier}`))
+  else {
+    // Looked up every time, so a link that was switched off stops naming its maker at once.
+    const link = links.allowRead(req) ? await links.find(identifier).catch(() => null) : null
+    if (link && !link.gone && link.kind === kind) {
+      const page = `${kind}/${identifier}`
+      meta = await cachedMeta(page, () => (kind === 'c' ? resolveClipMeta(identifier, link, page) : resolveInviteMeta(link.pubkey, kind, page)))
+    }
+    // Private links stay out of search engines and shared caches.
+    res.setHeader('X-Robots-Tag', 'noindex')
   }
-  const meta = await cachedMeta(`${kind}/${identifier}`, () => (kind === 'u' || kind === 'i' ? resolveInviteMeta(identifier, kind) : resolveClipMeta(identifier)))
-  if (!meta) {
-    // Unresolvable (bad id, relay timeout): plain SPA still handles it client-side.
-    sendHtml(res, baseHtml)
-    return
-  }
-  sendHtml(res, withMeta(baseHtml, meta))
+  sendHtml(res, meta ? withMeta(baseHtml, meta) : baseHtml)
 }
 
 async function serveStatic(res, pathname) {
@@ -527,12 +501,17 @@ async function serveStatic(res, pathname) {
 
 const server = createServer(async (req, res) => {
   try {
+    const url = new URL(req.url || '/', 'http://localhost')
+    let pathname
+    try { pathname = decodeURIComponent(url.pathname) } catch { res.writeHead(400).end(); return }
+    if (pathname === '/api/links' || pathname.startsWith('/api/links/')) {
+      await links.handle(req, res, pathname)
+      return
+    }
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405).end()
       return
     }
-    const url = new URL(req.url || '/', 'http://localhost')
-    const pathname = decodeURIComponent(url.pathname)
 
     if (pathname === '/healthz') {
       res.writeHead(200, { 'Content-Type': 'text/plain' }).end('ok')
@@ -543,9 +522,9 @@ const server = createServer(async (req, res) => {
         .end(pathname.endsWith('.json') ? ANDROID_APP_LINKS : APPLE_APP_LINKS)
       return
     }
-    const preview = pathname.match(/^\/(clip|u|i)\/(.*?)\/*$/)
+    const preview = pathname.match(/^\/(clip|u|c|p|n|g)\/(.*?)\/*$/)
     if (preview) {
-      await servePreviewPage(res, preview[1], preview[2])
+      await servePreviewPage(req, res, preview[1], preview[2])
       return
     }
     if (pathname === '/' || pathname === '/index.html') {
@@ -559,6 +538,10 @@ const server = createServer(async (req, res) => {
     res.end()
   }
 })
+
+// A caller that sends slowly on purpose is cut off.
+server.requestTimeout = 15_000
+server.headersTimeout = 10_000
 
 server.listen(PORT, () => {
   console.log(`[server] MiniPod web server listening on :${PORT} (dist: ${DIST_DIR})`)

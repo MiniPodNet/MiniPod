@@ -50,7 +50,7 @@ export default defineConfig(({ mode }) => {
         mode: isDev ? 'development' : 'production',
         cleanupOutdatedCaches: true,
         // The server adds each clip's own preview to its page, and these stay plain files.
-        navigateFallbackDenylist: [/^\/clip\//, /\.[a-z]+$/],
+        navigateFallbackDenylist: [/^\/clip\//, /^\/api\//, /\.[a-z]+$/],
         // Notifications for new private notes (see src/mp/core/push.ts).
         importScripts: ['push-sw.js'],
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}']
@@ -78,7 +78,9 @@ export default defineConfig(({ mode }) => {
   server: {
     host: '0.0.0.0', // Listen on all network interfaces
     port: 5174,
-    strictPort: false
+    strictPort: false,
+    // Short links are kept by server/server.mjs: PORT=8080 node server/server.mjs
+    proxy: { '/api/links': process.env.LINKS_SERVER || 'http://localhost:8080' }
   }
   }
 })

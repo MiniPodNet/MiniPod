@@ -1,4 +1,4 @@
-import { nip19 } from 'nostr-tools'
+import { clipShortLink } from '../core/links'
 import { getRelays, MINIPICKS_RELAYS } from '../core/relays'
 import { titleOf, type Clip } from '../core/posts'
 import { openSheet, toast } from '../state/app'
@@ -6,23 +6,20 @@ import { needsAccount } from '../state/feed'
 import { blocked } from '../state/lists'
 import { copy } from './kit'
 
-/** A clip's web link, with the relays that hold it so the web player always finds it. */
-export function clipLink(clip: Clip): string {
-  const relays = [...new Set([...MINIPICKS_RELAYS, ...getRelays()])].slice(0, 4)
-  try {
-    return 'https://minipod.net/clip/' + nip19.neventEncode({ id: clip.id, relays, author: clip.pubkey, kind: clip.event.kind })
-  } catch { return 'https://minipod.net/clip/' + clip.id }
-}
+/** A clip's web link, with the relays that hold it so the page always finds it. Short, or the long one
+ *  when the website can't be asked. */
+export const clipLink = (clip: Clip): Promise<string> =>
+  clipShortLink({ id: clip.id, author: clip.pubkey, eventKind: clip.event.kind, relays: [...new Set([...MINIPICKS_RELAYS, ...getRelays()])].slice(0, 4) })
 
 export async function shareClip(clip: Clip) {
-  const url = clipLink(clip)
+  const url = await clipLink(clip)
   if (navigator.share) {
     try { await navigator.share({ title: titleOf(clip), url }); return } catch (e) { if ((e as Error).name === 'AbortError') return }
   }
   await copyLink(clip)
 }
 export async function copyLink(clip: Clip) {
-  toast((await copy(clipLink(clip))) ? 'Link copied' : "Couldn't copy the link", 'success')
+  toast((await copy(await clipLink(clip))) ? 'Link copied' : "Couldn't copy the link", 'success')
 }
 
 export function confirmBlock(pubkey: string, name: string, after?: () => void) {

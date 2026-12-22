@@ -40,6 +40,8 @@ export const SHARED_NOTES_TAG = 'minipod-shared-notes'
 /** An answer to an invite link (docs/invites.md): the invite's id, and for a group, which group. */
 export const INVITE_TAG = 'minipod-invite'
 export const JOIN_TAG = 'minipod-join'
+/** "I just joined MiniPod from your link": an empty message, shown as a card, never as a chat. */
+export const JOINED_TAG = 'minipod-joined'
 export const REACTION_KIND = 7
 export const DEFAULT_INBOX = ['wss://auth.nostr1.com', 'wss://relay.damus.io', 'wss://nos.lol']
 const OLD_DEFAULT_INBOX = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.0xchat.com']
@@ -82,6 +84,7 @@ export interface Message {
   /** Answers an invite link: its id (16 hex). With `join`, it asks to join that group. */
   invite?: string
   join?: string
+  joined?: boolean
   /** The voice note an invite link carried: kept only here, never sent, so it can't be hearted. */
   fromInvite?: boolean
 }
@@ -109,10 +112,11 @@ export function parse(r: Rumor): Message | null {
   // Only between two people: an invite answer goes to the one who made the link.
   const invite = participants.length === 2 && /^[0-9a-f]{16}$/.test(value(r.tags, INVITE_TAG) ?? '') ? value(r.tags, INVITE_TAG) : undefined
   const join = invite && /^[0-9a-f-]{36}$/.test(value(r.tags, JOIN_TAG) ?? '') ? value(r.tags, JOIN_TAG) : undefined
+  const joined = participants.length === 2 && !join && r.kind === CHAT_KIND && !r.content && value(r.tags, JOINED_TAG) === '1'
   const common = {
     id: r.id, sender: r.pubkey, participants, createdAt: r.created_at,
     subject: value(r.tags, 'subject'), replyTo: r.tags.find(t => t[0] === 'e')?.[1], groupId: value(r.tags, GROUP_TAG),
-    ...(invite ? { invite } : {}), ...(join ? { join } : {}),
+    ...(invite ? { invite } : {}), ...(join ? { join } : {}), ...(joined ? { joined } : {}),
   }
   if (r.kind === CHAT_KIND) {
     if (value(r.tags, ZAP_TAG) !== undefined) return null
@@ -546,6 +550,12 @@ export async function sendJoinRequest(inviter: string, invite: string, group: st
   const rumor = makeRumor(me(), CHAT_KIND, [['p', inviter], [INVITE_TAG, invite], [JOIN_TAG, group]], '')
   if (!(await sendInRoom(rumor, [inviter]))) throw new SendError("The request didn't reach them. Try again.")
   return parse(rumor)!
+}
+
+/** Tells whoever's link brought you that you've joined. Only sent right after making an account. */
+export async function sendJoined(inviter: string, invite?: string): Promise<Message | null> {
+  const rumor = makeRumor(me(), CHAT_KIND, [['p', inviter], ...(invite ? [[INVITE_TAG, invite]] : []), [JOINED_TAG, '1']], '')
+  return (await sendInRoom(rumor, [inviter])) ? parse(rumor) : null
 }
 
 /** Sends a small note to everyone in the room, and a copy to the user's own inbox. */

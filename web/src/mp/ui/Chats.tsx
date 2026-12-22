@@ -11,7 +11,7 @@ import { feedPlayer, sidePlayer, usePlayer } from '../core/player'
 import { haptic, openSheet, toast, useApp } from '../state/app'
 import { me, useAuth } from '../state/auth'
 import {
-  addMembers, catchUpCount, clipTitle, closeChat, conversations, createGroup, doneWithJoin, dropWaitingNote, joinRequests, firstName, friendsClips, groups, hasHeart, hasZapped, heartCount, isGroupInvite, isNotice, isRequest, isUnheard, joinGroup, leaveGroup, openChat, openNotes, playNote, refreshChats,
+  addMembers, catchUpCount, clipTitle, closeChat, conversations, createGroup, doneWithJoin, dropWaitingNote, joinRequests, firstName, friendsClips, groups, acceptPerson, joinedFromLinks, hasHeart, hasZapped, heartCount, isGroupInvite, isNotice, isRequest, isUnheard, joinGroup, leaveGroup, openChat, openNotes, playNote, refreshChats,
   renameGroup, sendToOpen, sendWaitingNote, shareEarlier, startCatchUp, toggleHeart, toggleMuteGroup, useChats, zapNote, zapSats,
   type Conversation, type Group,
 } from '../state/chats'
@@ -22,23 +22,14 @@ import { useSocial } from '../state/social'
 import { Avatar, cx, ICONS, Spinner, Switch, type Action } from './kit'
 import { Bars, useRecorder } from './mic'
 import { Sheet } from './Sheet'
-import { ShareReady } from './LinkInvite'
-import { groupInvites, makeInvite, stopGroupInvites, type Invite } from '../core/invite'
+import { groupMessage, noteMessage, ShareMeButton, shareText, ShareReady } from './LinkInvite'
+import { groupInvites, groupLink, makeNoteLink, NOTE_DAYS, stopGroupInvites, stopInvite, waitingNoteLinks, type Made } from '../core/invite'
+import { addFriends } from '../state/friends'
 
 /** Someone with no profile name: a plain label, with the key's last 4 characters so two unknown people can be told apart. */
 export const chatName = (name: string, pubkey: string) => name === shortNpub(pubkey) ? `New person …${npubOf(pubkey).slice(-4)}` : name
 
 const inviterName = (name: string, pubkey: string) => name === shortNpub(pubkey) ? chatName(name, pubkey) : name.split(' ')[0]
-
-export const inviteText = (pk: string) => `Send me voice notes on MiniPod: https://minipod.net/u/${npubOf(pk)}`
-
-export async function shareInvite() {
-  const text = inviteText(me())
-  try {
-    if (navigator.share) await navigator.share({ text })
-    else { await navigator.clipboard.writeText(text); toast('Invite link copied', 'success') }
-  } catch { /* closed */ }
-}
 
 export function GroupIcon({ size = 44 }: { size?: number }) {
   return <span className="groupicon" aria-hidden="true" style={{ width: size, height: size }}><Users size={size * 0.45} strokeWidth={2.2} /></span>
@@ -76,6 +67,9 @@ function ChatsList() {
   const gs = groups(s).filter(g => !isGroupInvite(g, s, follows))
   const invites = groups(s).filter(g => isGroupInvite(g, s, follows))
   const joins = joinRequests(s)
+  const joined = joinedFromLinks(s)
+  const [, redraw] = useState(0)
+  const noteLinks = waitingNoteLinks(s.owner)
   // People whose group you're in since asking: the "Asked to join" line goes.
   const inGroups = new Set(Object.values(s.asked).filter(a => groups(s).some(g => g.members.includes(a.from) && (g.messages[0]?.createdAt ?? 0) >= a.at)).map(a => a.from))
   type Row = { at: number; key: string; chat?: Conversation; group?: Group }
@@ -85,7 +79,7 @@ function ChatsList() {
   ].sort((a, b) => b.at - a.at)
   useEffect(() => { want(all.map(c => c.peer)) }, [all.length]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const empty = !clips.length && !rows.length && !requests.length && !invites.length && !joins.length
+  const empty = !clips.length && !rows.length && !requests.length && !invites.length && !joins.length && !joined.length && !noteLinks.length
   const fresh = catchUpCount(s, follows)
   return (
     <div className="col stack" style={{ padding: '6px 16px 130px', gap: 10, minHeight: '100%' }}>
@@ -108,6 +102,8 @@ function ChatsList() {
           </button>
         )}
         {joins.map(j => <JoinCard key={'j' + j.m.id} m={j.m} g={j.group} />)}
+        {joined.map(m => <JoinedCard key={'n' + m.id} m={m} />)}
+        {noteLinks.map(l => <NoteLinkRow key={'l' + l.id} link={l} onStop={() => { stopInvite(s.owner, l.id); redraw(n => n + 1); toast('Link switched off', 'success') }} />)}
         {invites.map(g => <InviteCard key={'i' + g.id} g={g} />)}
         {Object.entries(s.asked).filter(([, a]) => !inGroups.has(a.from) && now() - a.at < 7 * 86400).map(([id, a]) => (
           <div key={'a' + id} className="chatrow"><GroupIcon /><span className="grow stack" style={{ gap: 2, minWidth: 0 }}><b className="one">{a.name}</b><span className="dim one" style={{ fontSize: 13.5 }}>Asked to join · {firstName(a.from)} will add you</span></span></div>
@@ -150,7 +146,7 @@ export function SendToSheet() {
   const view = usePlayer(sidePlayer)
   const [choice, setChoice] = useState<{ kind: 'person' | 'group'; id: string } | null>(null)
   const [busy, setBusy] = useState(false)
-  const [link, setLink] = useState<Invite | null>(null)
+  const [link, setLink] = useState<Made | null>(null)
   const [making, setMaking] = useState(false)
   type Row = { at: number; kind: 'person' | 'group'; id: string; name: string }
   const rows: Row[] = [
@@ -174,7 +170,7 @@ export function SendToSheet() {
   const makeLink = async () => {
     setMaking(true)
     if (view.key === note.url) sidePlayer.stop()
-    try { setLink(await makeInvite(s.owner, { note: { blob: note.blob, duration: note.duration } })) }
+    try { setLink(await makeNoteLink(s.owner, { blob: note.blob, duration: note.duration })) }
     catch (e) { toast((e as Error).message || "Couldn't make the link. Try again", 'error') } finally { setMaking(false) }
   }
   const linkShared = () => { dropWaitingNote(); close() }
@@ -200,9 +196,9 @@ export function SendToSheet() {
         })}
         <button type="button" className="chatrow press" onClick={() => pickOther(false)}><span className="groupicon" style={{ width: 44, height: 44 }}><Search size={19} /></span><b className="grow" style={{ textAlign: 'left' }}>Someone else</b></button>
         <button type="button" className="chatrow press" onClick={() => pickOther(true)}><GroupIcon /><b className="grow" style={{ textAlign: 'left' }}>New group</b></button>
-        {link ? <ShareReady inv={link} onDone={linkShared} />
+        {link ? <ShareReady text={noteMessage(link.url)} onDone={linkShared} />
           : <button type="button" className="chatrow press" disabled={making || busy} onClick={() => void makeLink()}><span className="groupicon" style={{ width: 44, height: 44 }}>{making ? <Spinner /> : <Link2 size={19} />}</span>
-            <span className="grow stack" style={{ gap: 2, textAlign: 'left' }}><b>Not on MiniPod? Send a link</b><span className="dim" style={{ fontSize: 13 }}>{making ? 'Making a private link…' : 'They can hear this note and reply'}</span></span></button>}
+            <span className="grow stack" style={{ gap: 2, textAlign: 'left' }}><b>Not on MiniPod? Send a link</b><span className="dim" style={{ fontSize: 13 }}>{making ? 'Making a private link…' : 'They join, hear this note and reply'}</span></span></button>}
       </div>
     </Sheet>
   )
@@ -239,6 +235,7 @@ function Welcome({ loading, failed }: { loading: boolean; failed: boolean }) {
         {steps.map((t, i) => <li key={i} className="row" style={{ gap: 10 }}><span className="stepnum">{i + 1}</span><span style={{ fontSize: 15 }}>{t}</span></li>)}
       </ol>
       <NewGroupButton big />
+      <div style={{ marginTop: 4 }}><ShareMeButton /></div>
     </div>
   )
 }
@@ -308,6 +305,42 @@ function JoinCard({ m, g }: { m: Message; g: Group }) {
   )
 }
 
+/** "Amina joined from your link": the quickest moment to say hello or make them a friend. */
+function JoinedCard({ m }: { m: Message }) {
+  const person = usePerson(m.sender)
+  const friends = useFriends(x => x.friends)
+  const pill = { height: 34, padding: '0 16px', borderRadius: 17, fontSize: 14, fontWeight: 600 } as const
+  const hello = () => { doneWithJoin(m.id); acceptPerson(m.sender); openChat('person', m.sender) }
+  const friend = () => addFriends([m.sender]).then(() => { acceptPerson(m.sender); toast('Added to Friends', 'success') }, e => toast((e as Error).message, 'error'))
+  return (
+    <div className="stack" style={{ gap: 10, padding: 12, borderRadius: 16, border: '1px solid var(--rim)' }}>
+      <div className="row" style={{ gap: 12 }}>
+        <Avatar name={person.name} src={person.avatar} size={44} />
+        <span className="grow stack" style={{ gap: 2, minWidth: 0 }}><b className="one">{chatName(person.name, m.sender)}</b><span className="dim one" style={{ fontSize: 13.5 }}>Joined from your link</span></span>
+        <button type="button" className="press" aria-label="Dismiss" onClick={() => doneWithJoin(m.id)}><X size={18} className="dim" /></button>
+      </div>
+      <div className="row" style={{ gap: 8 }}>
+        <button type="button" className="press" style={{ ...pill, background: 'var(--signal)', color: 'var(--on-signal, #fff)' }} onClick={hello}>Say hello</button>
+        {!friends.includes(m.sender) && <button type="button" className="press glass" style={pill} onClick={() => void friend()}>Add to Friends</button>}
+      </div>
+    </div>
+  )
+}
+
+/** A voice note sent as a link that nobody has answered yet. */
+function NoteLinkRow({ link, onStop }: { link: Made; onStop: () => void }) {
+  const days = Math.max(1, Math.ceil(NOTE_DAYS - (now() - link.createdAt) / 86400))
+  return (
+    <div className="chatrow">
+      <span className="groupicon" style={{ width: 44, height: 44 }}><Link2 size={19} /></span>
+      <span className="grow stack" style={{ gap: 2, minWidth: 0 }}><b className="one">Voice note link · {clock(link.note?.duration ?? 0)}</b><span className="dim one" style={{ fontSize: 13.5 }}>No reply yet · ends in {days} day{days === 1 ? '' : 's'}</span></span>
+      <button type="button" className="press textlink" style={{ fontSize: 13.5, padding: 8 }} onClick={() => openSheet({ type: 'actions', title: 'Voice note link', message: 'Anyone with it can listen until they reply.', actions: [
+        { label: 'Share again', run: () => void shareText(noteMessage(link.url)) }, { label: 'Switch off', destructive: true, run: onStop },
+      ] })}>Manage</button>
+    </div>
+  )
+}
+
 function InviteButtons({ g, look = false }: { g: Group; look?: boolean }) {
   const pill = { height: 34, padding: '0 16px', borderRadius: 17, fontSize: 14, fontWeight: 600 } as const
   return (
@@ -369,7 +402,7 @@ function ConversationView() {
           {group ? <GroupIcon size={40} /> : <Avatar name={person.name} src={person.avatar} size={40} round />}
           <div className="grow" style={{ minWidth: 0 }}>
             <div className="one" style={{ fontWeight: 700, fontSize: 17 }}>{group ? group.name || 'Group' : chatName(person.name, open.id)}</div>
-            <div className="dim row" style={{ gap: 5, fontSize: 12.5 }}><Lock size={11} /> {group ? `${group.members.length} people · only they can hear this` : 'Only you two can hear this'}</div>
+            <div className="dim row" style={{ gap: 5, fontSize: 12.5 }}><Lock size={11} /> {group ? `${group.members.length === 1 ? 'Only you' : `${group.members.length} people`} · ${group.members.length === 1 ? 'nobody else yet' : 'only they can hear this'}` : 'Only you two can hear this'}</div>
           </div>
           {group && !invite && <ChevronRight size={18} className="dim" />}
         </button>
@@ -692,7 +725,7 @@ export function GroupInfoSheet({ id }: { id: string }) {
   const close = useApp(x => x.close)
   const g = groups(s).find(x => x.id === id)
   const [renaming, setRenaming] = useState<string | null>(null)
-  const [link, setLink] = useState<Invite | null>(null)
+  const [link, setLink] = useState<Made | null>(null)
   const [, redraw] = useState(0)
   useEffect(() => { if (g) want(g.members) }, [g?.members.length]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!g) return <Sheet auto title="Group"><p className="dim center" style={{ padding: 20 }}>This group is gone.</p></Sheet>
@@ -707,7 +740,7 @@ export function GroupInfoSheet({ id }: { id: string }) {
         <div className="stack center" style={{ alignItems: 'center', gap: 6, padding: '4px 0 8px' }}>
           <GroupIcon size={56} />
           <b style={{ fontSize: 20 }}>{g.name || 'Group'}</b>
-          <span className="dim" style={{ fontSize: 13.5 }}>{g.members.length} people · end-to-end encrypted</span>
+          <span className="dim" style={{ fontSize: 13.5 }}>{g.members.length === 1 ? 'Only you' : `${g.members.length} people`} · end-to-end encrypted</span>
         </div>
         <div className="row dim" style={{ ...label, justifyContent: 'space-between' }}><span>PEOPLE</span><span>{g.members.length >= MAX_PARTICIPANTS ? 'FULL' : g.members.length}</span></div>
         {g.members.length < MAX_PARTICIPANTS && (
@@ -715,15 +748,15 @@ export function GroupInfoSheet({ id }: { id: string }) {
             <span className="groupicon" style={{ width: 44, height: 44, color: 'var(--signal)' }}><Plus size={20} /></span><b className="grow" style={{ textAlign: 'left' }}>Add people</b>
           </button>
         )}
-        {g.members.length < MAX_PARTICIPANTS && !g.id.startsWith('room:') && (link ? <ShareReady inv={link} onDone={() => setLink(null)} /> : (
-          <button type="button" className="chatrow press" style={{ color: 'var(--signal)' }} onClick={() => void makeInvite(s.owner, { group: { id: g.id, name: g.name || 'Group' } }).then(setLink)}>
+        {g.members.length < MAX_PARTICIPANTS && !g.id.startsWith('room:') && (link ? <ShareReady group text={groupMessage(g.name || 'Group', link.url)} onDone={() => setLink(null)} /> : (
+          <button type="button" className="chatrow press" style={{ color: 'var(--signal)' }} onClick={() => void groupLink(s.owner, { id: g.id, name: g.name || 'Group' }).then(setLink, () => toast("Couldn't make the link. Check your connection and try again", 'error'))}>
             <span className="groupicon" style={{ width: 44, height: 44, color: 'var(--signal)' }}><Link2 size={19} /></span>
             <span className="grow stack" style={{ gap: 2, textAlign: 'left' }}><b>Invite by link</b><span className="dim" style={{ fontSize: 13 }}>For people not on MiniPod. You choose who gets in.</span></span>
           </button>
         ))}
         {groupInvites(s.owner, g.id).length > 0 && !link && (
-          <button type="button" className="chatrow press" onClick={() => { stopGroupInvites(s.owner, g.id); redraw(n => n + 1); toast('Links switched off', 'success') }}>
-            <span className="grow" style={{ textAlign: 'left' }}>Switch off invite links</span><span className="dim" style={{ fontSize: 13 }}>{groupInvites(s.owner, g.id).length} working</span>
+          <button type="button" className="chatrow press" onClick={() => { stopGroupInvites(s.owner, g.id); redraw(n => n + 1); toast('Link switched off. The next one will be new', 'success') }}>
+            <span className="grow" style={{ textAlign: 'left' }}>Switch off the invite link</span>
           </button>
         )}
         {members.map(pk => (

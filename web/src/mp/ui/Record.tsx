@@ -166,6 +166,8 @@ export function PostPanel({ recording, onDone, onError, failed, initial, isDraft
     try {
       await postClip(recording, { title, tags: all, language }, setProgress)
       toast('Posted', 'success')
+      // A new person's first clip: nobody follows them yet, so the next step is to send it to family.
+      if (load('mp.firstClip', '') === me()) { save('mp.firstClip', ''); openSheet({ type: 'shareMe' }) }
       done()
       useApp.setState({ newClip: false })
       useApp.getState().setTab('listen')

@@ -24,7 +24,7 @@ import { SettingsSheet } from './Settings'
 import { Sheet } from './Sheet'
 import { AccountsSheet } from './Accounts'
 import { SignInSheet } from './SignIn'
-import { LinkInviteSheet } from './LinkInvite'
+import { LinkInviteSheet, ShareMeSheet } from './LinkInvite'
 
 export function Sheets() {
   const sheets = useApp(s => s.sheets)
@@ -47,7 +47,8 @@ function One({ sheet }: { sheet: SheetData }) {
     case 'actions': return <ActionsSheet {...sheet} />
     case 'newChat': return <NewChatSheet />
     case 'sendTo': return <SendToSheet />
-    case 'linkInvite': return <LinkInviteSheet link={sheet.link} />
+    case 'linkInvite': return <LinkInviteSheet inv={sheet.inv} />
+    case 'shareMe': return <ShareMeSheet />
     case 'pickPeople': return <PickPeopleSheet group={sheet.group} addTo={sheet.addTo} />
     case 'groupInfo': return <GroupInfoSheet id={sheet.id} />
     case 'chatRequests': return <ChatRequestsSheet />

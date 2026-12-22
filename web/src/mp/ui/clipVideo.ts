@@ -42,7 +42,7 @@ export async function shareClipVideo(clip: Clip) {
   useClipVideo.setState({ progress: 0, ready: null })
   try {
     const file = await makeVideo(clip, stopper.signal, p => useClipVideo.setState({ progress: p }))
-    useClipVideo.setState({ progress: null, ready: file, text: `Listen on MiniPod: ${clipLink(clip)}` })
+    useClipVideo.setState({ progress: null, ready: file, text: `Listen on MiniPod: ${await clipLink(clip)}` })
   } catch (e) {
     useClipVideo.setState({ progress: null })
     if ((e as Error).name !== 'AbortError') toast("Couldn't make the video", 'error')

@@ -7,6 +7,7 @@ import { isDefault, LANGUAGES, MORE_LANGUAGES, NEWS_DAYS, NO_FILTERS, RANGES, SO
 import { feedPlayer } from '../core/player'
 import type { Clip } from '../core/posts'
 import { openSheet, toast, useApp } from '../state/app'
+import { ShareMeButton } from './LinkInvite'
 import { signedIn, useAuth } from '../state/auth'
 import { chooseFeeds, isVisible, loadFeed, loadMore, play, setFilters, setReplies, setSort, showNew, useFeed } from '../state/feed'
 import { blocked, deleted, heard, hidden, reported, useList } from '../state/lists'
@@ -205,6 +206,7 @@ function Empty({ any, filters, failed, feeds }: { any: boolean; filters: Filters
       {text && <div className="meta">{text}</div>}
       <button type="button" className="glass press" style={{ height: 42, padding: '0 18px', borderRadius: 21, fontSize: 15 }}
         onClick={() => { if (any && !plain) { setFilters(NO_FILTERS); setSort('newest') } else void loadFeed() }}>{any && !plain ? 'Clear filters' : 'Try again'}</button>
+      {!any && !failed && signedIn() && <ShareMeButton />}
     </div>
   )
 }

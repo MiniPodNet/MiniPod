@@ -34,12 +34,11 @@ async function permission(hash: string, sign: Sign): Promise<string> {
 
 /** Stores an encrypted private note on two servers, so one being down or blocked doesn't make it
  *  unplayable. The user signs once; the signature covers this file on any server. */
-export async function uploadPrivateNote(blob: Blob, sign: Sign): Promise<string[]> {
+export async function uploadPrivateNote(blob: Blob, sign: Sign, oneTimeKey = generateSecretKey()): Promise<string[]> {
   const hash = await sha256(await blob.arrayBuffer())
   // Signed with a key made for this one file and then forgotten, so the media server can't tell whose
   // note it is. The person's own key is used only with a server that answered and refused that key
   // (some accept known accounts only); a server that timed out or couldn't be reached never gets it.
-  const oneTimeKey = generateSecretKey()
   const oneTime: Sign = async t => finalizeEvent({ ...t, created_at: t.created_at ?? now() }, oneTimeKey) as NostrEvent
   const urls: string[] = []
   const refused: string[] = []
@@ -56,6 +55,14 @@ export async function uploadPrivateNote(blob: Blob, sign: Sign): Promise<string[
     try { urls.push(await put(server, blob, hash, own, () => {}, 25_000)) } catch { /* try the next one */ }
   }
   return urls
+}
+
+/** Deletes a private note's file with the one-time key it was stored with. Best effort: a server that
+ *  can't be reached keeps a scrambled file nobody has the key to. */
+export async function deletePrivateNote(hash: string, oneTimeKey: Uint8Array): Promise<void> {
+  const auth = finalizeEvent({ kind: Kind.blossomAuth, created_at: now(), content: 'Delete voice note', tags: [['t', 'delete'], ['expiration', String(now() + 600)], ['x', hash]] }, oneTimeKey)
+  const header = 'Nostr ' + btoa(JSON.stringify(auth))
+  await Promise.all(PRIVATE_SERVERS.map(s => fetch(`${s}/${hash}`, { method: 'DELETE', headers: { Authorization: header }, credentials: 'omit', signal: AbortSignal.timeout(10_000) }).catch(() => null)))
 }
 
 /** The server answered and said no to this permission (as opposed to not answering at all). */

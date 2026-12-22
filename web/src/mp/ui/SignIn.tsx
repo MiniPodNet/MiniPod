@@ -6,10 +6,12 @@ import { bytesToHex } from '@noble/hashes/utils'
 import { Copy, ExternalLink, KeyRound, Puzzle, QrCode } from 'lucide-react'
 import { RemoteSigner } from '../core/nip46'
 import { SIGNER_RELAYS } from '../core/relays'
+import { save } from '../core/storage'
 import { toast, useApp } from '../state/app'
 import { createAccount, hasExtension, me, signInWithExtension, signInWithKey, signInWithSigner, useAuth } from '../state/auth'
 import { npubOf, publishNewProfile, usePerson, useProfile } from '../state/people'
 import { followOnJoin } from '../state/social'
+import { tellInviter } from '../state/chats'
 import { MINIPICKS_OWNER } from '../core/nostr'
 import { copy, Mark, Spinner, Switch } from './kit'
 import { Qr } from './Qr'
@@ -63,10 +65,12 @@ export function SignInSheet({ invitedBy, linkAuthor }: { invitedBy?: string; lin
     setError('')
     try {
       const nsec = createAccount()
+      save('mp.firstClip', me())
       const newName = name.trim()
       if (newName) void publishNewProfile(newName)
       // Only who they left ticked: following is public on Nostr, so nothing is published unseen.
       void followOnJoin(joinPeople.filter(p => !notFollowing.has(p)))
+      if (invitedBy) void tellInviter(invitedBy)
       // The browser doesn't say whether the person agreed to keep it, so Settings still offers a backup.
       const offered = keep && canKeep() && await keepInBrowser(nsec, npubOf(me()), newName)
       done(offered ? 'Welcome to MiniPod' : 'Welcome. Back up your key in Settings')
@@ -144,7 +148,7 @@ export function SignInSheet({ invitedBy, linkAuthor }: { invitedBy?: string; lin
             <button type="submit" className="btn main press">{invitedBy ? 'Start talking' : 'Create account'}</button>
           </form>
           <button type="button" className="btn glass press" style={{ minHeight: 46, fontSize: 15 }} onClick={() => go('signIn')}><KeyRound size={17} /> I already use Nostr</button>
-          <p className="dim center" style={{ fontSize: 12.5, marginTop: 6 }}>By continuing you agree to the Terms. Clips you post for everyone are public on Nostr. Friends clips, groups and chats are end-to-end encrypted.</p>
+          <p className="dim center" style={{ fontSize: 12.5, marginTop: 6 }}>{invitedBy && `${inviter ?? 'The person who invited you'} will see that you joined. `}By continuing you agree to the Terms. Clips you post for everyone are public on Nostr. Friends clips, groups and chats are end-to-end encrypted.</p>
           <p className="center" style={{ fontSize: 13, fontWeight: 500, display: 'flex', gap: 18, justifyContent: 'center' }}><a className="textlink" href="/terms" target="_blank" rel="noreferrer">Terms</a><a className="textlink" href="/privacy" target="_blank" rel="noreferrer">Privacy</a></p>
         </>}
         {step === 'signIn' && <>

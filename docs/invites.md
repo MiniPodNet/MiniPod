@@ -1,20 +1,57 @@
-# Invite links
+# Sharing links
 
-One link format, made and read the same way by the iPhone, Android and web apps.
+Every link MiniPod makes is short, and made and read the same way by the iPhone, Android and web apps.
 
-```
-https://minipod.net/i/<inviter npub>#<secret>
-```
+| link | opens | ends |
+|---|---|---|
+| `minipod.net/c/<code>` | a public clip | never |
+| `minipod.net/p/<code>` | a person | never |
+| `minipod.net/n/<code>#<key>` | a private voice note, for one person | when they reply, after 7 days, or when switched off |
+| `minipod.net/g/<code>#<key>` | a private group (you still have to be let in) | when switched off |
 
-- The **path** names who sent it, so link previews (WhatsApp, Telegram) can show "Sam invited you".
-  An npub is public anyway.
-- The **part after `#`** never leaves the phone or browser: browsers don't send it to any server,
-  and the website doesn't log it. It holds the invite id, the group (if any) and the key to the
-  voice note (if any). Only people who have the link can hear the note.
+A link invites. Someone without MiniPod sees who sent it, and joins to listen: a private note doesn't
+play on the page at all, and a public clip plays its first 10 seconds (never more than half).
 
-## The secret
+## What the website knows
 
-`base64url` (no padding) of these bytes, in order:
+- `<code>` is 11 letters and digits (65 bits), worked out from the contents with SHA-256. It can't be
+  guessed or counted through, and a code can't be pointed at something else later.
+- For `/n/` and `/g/` the website keeps a **locked** copy. `<key>` (16 random bytes, base64url) is
+  after the `#`, which browsers never send to a server. The website can't read who is in a group, a
+  group's name or a note. It can see who made the link, because they sign it.
+- There are no analytics, no third-party scripts and no cookies on these pages.
+
+## Making one
+
+`POST /api/links` with JSON. The answer is `201 {"code": "…"}`.
+
+- Clip: `{"kind":"c","id":…,"author":…,"eventKind":1222,"relays":[…]}`
+- Person: `{"kind":"p","pubkey":…}`
+- Note or group: `{"kind":"n"|"g","body":…,"off":…,"auth":…}`
+  - `body`: base64url of nonce (12) + AES-128-GCM ciphertext + tag (16). Additional data:
+    `minipod-link:<kind>:<maker's public key, hex>`. The plaintext is described below.
+  - `off`: SHA-256 (hex) of a secret, itself 64 hex characters, hashed as text. Only the maker has it.
+  - `auth`: a signed Nostr event, kind 27235, empty content, tags `u` =
+    `https://minipod.net/api/links`, `method` = `POST`, `payload` = SHA-256 (hex) of
+    `<kind>.<body>.<off>`. It is never sent to a relay.
+
+`GET /api/links/<code>` gives it back: 404 when there's none, 410 when it ended.
+`DELETE /api/links/<code>` with `{"key":"<the secret>"}` ends it: the locked copy is deleted and the
+code can't be used again. A wrong secret gets the same 404 as an unknown code.
+
+## Opening one safely
+
+The app checks everything itself and doesn't take the website's word for it:
+
+1. `auth` is signed, has exactly one `u` and one `payload`, and they match. So nobody, the website
+   included, can make a link that seems to come from someone else.
+2. The body unlocks with the key, the kind and that public key.
+3. `/n/` holds a note and no group; `/g/` holds a group.
+4. Invisible and direction-changing characters are dropped from names.
+5. The note is only fetched from the usual private-note servers. A link that names another address
+   can't make the app call it, which would show its owner where you are.
+
+## The plaintext of a note or group link
 
 | bytes | what |
 |---|---|
@@ -29,15 +66,19 @@ https://minipod.net/i/<inviter npub>#<secret>
 | 2 | note length in seconds, big-endian, only with flag 2 |
 | 1 + n | file server origin, UTF-8 (`https://…`), only with flag 2 |
 
-The voice note is encrypted exactly like a private note (AES-256-GCM, ciphertext then tag) and
-stored on a file server at `<origin>/<sha256>`. The downloaded bytes must match the SHA-256.
+The voice note is encrypted exactly like a private note (AES-256-GCM, ciphertext then tag) and stored
+at `<server>/<sha256>`. The downloaded bytes must match the SHA-256. The file is stored with a one-time
+key that the maker keeps until the link ends.
 
-The file is also looked for on the other usual private-note servers, under the same SHA-256, if the
-one in the link doesn't answer.
+The group reference isn't the group's own id, and stays the same when the group moves to Marmot.
 
-Links last 7 days: the inviter's app keeps its own invites (id, group, group reference, time, note)
-and ignores answers to one that is older, unknown or switched off. The group reference stays the same
-when a group moves to Marmot.
+## When a link ends
+
+The maker's app ends it on the website, and tries again next time if the website can't be reached. It
+ignores answers to a link that ended either way. If nobody answered, it also deletes the note's file.
+If someone did, the file stays, like any private note's, so both can hear it again.
+
+A group has one link. Asking for it again gives the same one; switching it off makes the next one new.
 
 ## Answering an invite
 
@@ -54,14 +95,29 @@ Opening the link shows who sent it, the group's name and the voice note.
   Only someone already in a private group can add a person, which is what keeps groups private.
   Adding uses the normal way of adding people (with "Share earlier notes?").
 
-## Without the app
+## Joining from a link
 
-The page `minipod.net/i/…` plays the voice note in the browser, says who sent it, and offers the
-App Store or Google Play (or "Use in this browser" on a computer).
+A new account made from a link follows the person who made it (shown as a switch, on, before joining;
+follows are public on Nostr) and lands on the note, the group, the clip or the chat.
 
-- **Android:** the Play Store link carries the invite (`referrer=invite=<link>`); the app reads it
-  once, right after install.
-- **iPhone:** Apple passes nothing through an install, so the page copies the link before opening
-  the App Store and MiniPod offers a Paste button on first open. iPhone's paste button reads only
-  when it's tapped.
-- After the new account is made (name and photo), the invite opens straight away.
+Their app also sends the maker one empty private message (NIP-17, kind 14) with
+`["minipod-joined", "1"]`, and `["minipod-invite", "<id hex>"]` when it was a note's link. The join
+screen says so. The maker sees "Joined from your link" with **Say hello** and **Add to Friends**, at most
+3 at a time. It's never shown as a chat. A group's link doesn't send it: asking to join says the same.
+
+- **Android:** the Play Store link carries the invite (`referrer=invite=<link>`); the app reads it once,
+  right after install. Google Play sees that link, key included: the price of landing straight on it.
+- **iPhone:** Apple passes nothing through an install, so the page copies the link before opening the App
+  Store and MiniPod offers a Paste button on first open. The clipboard is cleared once it's read.
+- On Android, "I have MiniPod" names the app's package, so another app can't claim the link.
+
+## Running the server
+
+`web/server/links.mjs` keeps links in memory, or in Firestore when `LINKS_PROJECT` is set.
+
+- Firestore: a collection `links`, with a time-to-live rule on `expireAt`. Expiry is also checked on
+  every read, because that rule can run a day late.
+- `TRUSTED_HOPS`: how many proxies in front add to `X-Forwarded-For` (default 1). Limits per address
+  depend on it.
+- Turn off request logs for `/c/`, `/p/`, `/n/`, `/g/` and `/api/links`: hosts often log addresses and
+  paths by default. (Keys are never in them.)
