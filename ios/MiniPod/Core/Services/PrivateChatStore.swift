@@ -799,7 +799,7 @@ final class PrivateChatStore: ObservableObject {
 
     func persist() {
         guard !myPubkey.isEmpty, !isRestoring else { return }
-        UserDefaults.standard.set([
+        let values: [String: Any] = [
             "accepted": Array(accepted),
             "saved": Array(saved),
             "heard": Array(heard.suffix(2000)),
@@ -815,7 +815,8 @@ final class PrivateChatStore: ObservableObject {
             "asked": (try? JSONEncoder().encode(asked)) ?? Data(),
             "linkNotes": (try? JSONEncoder().encode(linkNotes.suffix(200))) ?? Data(),
             "localGroups": (try? JSONEncoder().encode(localGroups)) ?? Data()
-        ], forKey: storageKey)
+        ]
+        UserDefaults.standard.set(values, forKey: storageKey)
     }
 }
 
