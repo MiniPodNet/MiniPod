@@ -259,11 +259,15 @@ class PrivateMessageService(
      * A clip on its way to Friends. Kept until everyone has it, so trying again sends only to the
      * people it missed and nobody gets it twice.
      */
-    class FriendsClip(val title: String, val mimeType: String, val durationSeconds: Int, val sender: String, friends: List<String>) {
+    class FriendsClip(var title: String, val mimeType: String, val durationSeconds: Int, val sender: String, friends: List<String>,
+                      /** Nobody else gets it, whatever the friends list says. */ val onlyMe: Boolean = false) {
         val id: String = java.util.UUID.randomUUID().toString().lowercase()
         val createdAt = System.currentTimeMillis() / 1000L
         var friends = friends; private set
         internal var uploaded: Pair<Nip17.EncryptedFile, List<String>>? = null
+        /** The key the file is stored with goes only in your own sealed copy, so any device of yours can
+         *  delete the file. Friends are never given it. */
+        internal var fileKey: ByteArray? = null
         var delivered: Set<String> = emptySet(); internal set
         val waiting: List<String> get() = friends.filter { it !in delivered }
         /** Someone taken off the list before they got the clip no longer gets it. */
@@ -277,11 +281,8 @@ class PrivateMessageService(
      */
     suspend fun sendToFriends(clip: FriendsClip, audio: suspend () -> ByteArray, signer: PrivateSigner, progress: (Int) -> Unit): Nip17.Message = coroutineScope {
         val me = signer.publicKeyHex
-        if (me != clip.sender || clip.friends.isEmpty()) throw SendError.NoRecipients
-        val (file, urls) = clip.uploaded ?: encryptAndUpload(audio(), signer).also { clip.uploaded = it }
-        val title = if (clip.title.isEmpty()) emptyList() else listOf(listOf("title", clip.title))
-        fun rumor(person: String, tag: List<String>) = Nip17.voiceNoteRumor(me, listOf(person), urls[0], file, clip.mimeType, clip.durationSeconds,
-            extraTags = listOf(tag) + title, createdAt = clip.createdAt, fallbackUrls = urls.drop(1))
+        if (clip.onlyMe || me != clip.sender || clip.friends.isEmpty()) throw SendError.NoRecipients
+        val rumor = clipRumors(clip, audio, signer)
         for (few in clip.waiting.chunked(4)) {
             clip.delivered += few.map { person ->
                 async {
@@ -299,6 +300,54 @@ class PrivateMessageService(
             DirectRelay.publish(client, gson, wrap, ensureOwnInbox(signer))
         }
         Nip17.parse(mine) ?: throw SendError.UploadFailed
+    }
+
+    /** Encrypts and uploads the clip once, then makes the private note for one person. */
+    private suspend fun clipRumors(clip: FriendsClip, audio: suspend () -> ByteArray, signer: PrivateSigner): (String, List<String>) -> Rumor {
+        val (file, urls) = clip.uploaded ?: run {
+            val key = net.minipod.android.core.nostr.Secp256k1Keys.randomPrivkey()
+            encryptAndUpload(audio(), signer, key).also { clip.uploaded = it; clip.fileKey = key }
+        }
+        val fileKey = listOfNotNull(clip.fileKey?.let { listOf(Nip17.FILE_KEY_TAG, net.minipod.android.core.nostr.nips.Nip19.bytesToHex(it)) })
+        val title = if (clip.title.isEmpty()) emptyList() else listOf(listOf("title", clip.title))
+        return { person, tag ->
+            Nip17.voiceNoteRumor(clip.sender, listOf(person), urls[0], file, clip.mimeType, clip.durationSeconds,
+                extraTags = listOf(tag) + title + (if (person == clip.sender) fileKey else emptyList()), createdAt = clip.createdAt, fallbackUrls = urls.drop(1))
+        }
+    }
+
+    /**
+     * Keeps a clip for this account alone: the same copy as above, with no friends counted. It's the
+     * only copy, so unlike there it must be stored before this returns.
+     */
+    suspend fun keepForMe(clip: FriendsClip, audio: suspend () -> ByteArray, signer: PrivateSigner): Nip17.Message {
+        val me = signer.publicKeyHex
+        if (!clip.onlyMe || me != clip.sender) throw SendError.UploadFailed
+        val mine = clipRumors(clip, audio, signer)(me, listOf(Nip17.CLIP_TAG, clip.id, "0"))
+        val message = Nip17.parse(mine) ?: throw SendError.UploadFailed
+        val wrap = Nip59.giftWrap(mine, me, signer)
+        net.minipod.android.core.push.PushNotifications.noteSent()
+        if (DirectRelay.publish(client, gson, wrap, ensureOwnInbox(signer)).isEmpty()) throw SendError.NotDelivered(listOf(me))
+        return message
+    }
+
+    /**
+     * Deletes your own clip: first a sealed note to yourself, so your other devices drop it too (until
+     * a relay has that, nothing is deleted), then its file. Returns whether every stored copy is gone.
+     */
+    suspend fun deleteClip(message: Nip17.Message, signer: PrivateSigner): Boolean {
+        val me = signer.publicKeyHex
+        val clipId = message.clipId
+        if (clipId == null || message.sender != me) throw SendError.UploadFailed
+        val note = Rumor(me, Nip17.DELETE_KIND, listOf(listOf("p", me), listOf("e", message.id),
+            listOf("k", Nip17.FILE_MESSAGE_KIND.toString()), listOf(Nip17.CLIP_TAG, clipId)), "")
+        val wrap = Nip59.giftWrap(note, me, signer)
+        net.minipod.android.core.push.PushNotifications.noteSent()
+        if (DirectRelay.publish(client, gson, wrap, ensureOwnInbox(signer)).isEmpty()) throw SendError.NotDelivered(listOf(me))
+        // Saved before clips kept this key: the file can't be deleted.
+        val file = message.file ?: return false
+        val urls = listOf(file.url) + file.fallbackUrls
+        return uploader.deletePrivateNote(file.sha256 ?: return false, message.fileKey ?: return false, urls) >= urls.size
     }
 
     private fun aboutClip(message: Nip17.Message) = listOfNotNull(message.clipId?.let { listOf(Nip17.ABOUT_CLIP_TAG, it) })

@@ -36,9 +36,14 @@ struct AudioPost: Identifiable, Equatable, Codable {
     var replyToId: String?
 
     /// A clip a friend shared with Friends only: how many friends got it (0 when it's someone
-    /// else's, they don't say). Nil for public clips. These never touch relays or the saved feed.
+    /// else's, they don't say), or `onlyMe`. Nil for public clips. These never touch relays or the saved feed.
     var friendsOnly: Int?
     var isFriendsOnly: Bool { friendsOnly != nil }
+    /// `friendsOnly` of a clip you kept for yourself.
+    static let onlyMe = -1
+    var isOnlyMe: Bool { friendsOnly == Self.onlyMe }
+    /// Whether this Friends clip is still in the list, maybe as a newer copy of the same clip.
+    func stays(in clips: [AudioPost]) -> Bool { clips.contains { $0.id == id || $0.pubkey == pubkey && $0.timestamp == timestamp } }
 
     // Reference to raw Nostr event
     let nostrEvent: NostrEvent?

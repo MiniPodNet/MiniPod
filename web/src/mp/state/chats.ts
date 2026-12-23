@@ -3,7 +3,7 @@
 // and who you accepted. Nothing here is published.
 import { toast } from './app'
 import { create } from 'zustand'
-import { fetchMessages, GROUP_FULL, loadVoiceNote, MAX_PARTICIPANTS, reactionKey, roomKey, sendJoined, sendJoinRequest, sendReaction, sendToFriends, sendVoiceNote, sendZapNote, shareEarlierNotes, type ChatZap, type FriendsClip, type Inbox, type Message } from '../core/private'
+import { deleteClip, fetchMessages, GROUP_FULL, keepForMe, loadVoiceNote, MAX_PARTICIPANTS, reactionKey, roomKey, sendJoined, sendJoinRequest, sendReaction, sendToFriends, sendVoiceNote, sendZapNote, shareEarlierNotes, type ChatZap, type FriendsClip, type Inbox, type Message } from '../core/private'
 import { inviteFile, moveGroupInvites, ownInvite, peekPendingInvite, stopInvite, type Invite } from '../core/invite'
 import { sidePlayer } from '../core/player'
 import { GROUP_PREFIX, marmot, wipeMarmot } from '../core/marmot'
@@ -59,10 +59,12 @@ interface Chats {
   doneJoins: Set<string>
   /** Groups you asked to join from someone's link: name and who, until they add you. */
   asked: Record<string, { name: string; from: string; at: number }>
+  /** Your clips you deleted, by clip id: relays may still have the sealed note. */
+  deletedClips: Set<string>
 }
 
 export const useChats = create<Chats>(() => ({
-  owner: '', messages: [], loading: false, loaded: false, failed: false, heard: new Set(), accepted: new Set(), localGroups: {}, acceptedGroups: new Set(), leftGroups: new Set(), mutedGroups: new Set(), open: null, sending: false, replyTo: null, waitingNote: null, hearts: {}, zaps: {}, marmotInfo: {}, marmotHearts: {}, doneJoins: new Set(), asked: {},
+  owner: '', messages: [], loading: false, loaded: false, failed: false, heard: new Set(), accepted: new Set(), localGroups: {}, acceptedGroups: new Set(), leftGroups: new Set(), mutedGroups: new Set(), open: null, sending: false, replyTo: null, waitingNote: null, hearts: {}, zaps: {}, marmotInfo: {}, marmotHearts: {}, doneJoins: new Set(), asked: {}, deletedClips: new Set(),
 }))
 
 const keyFor = (pk: string) => `mp2.chats.${pk}`
@@ -87,13 +89,13 @@ export function forgetMessages(pk: string) {
   if (!pk || me() === pk) return
   const saved = load<Saved | null>(keyFor(pk), null)
   if (!saved) return
-  const { heard, accepted, groups, acceptedGroups, leftGroups, mutedGroups } = saved
-  save(keyFor(pk), { heard, accepted, groups, acceptedGroups, leftGroups, mutedGroups, messages: [] } satisfies Saved)
+  const { heard, accepted, groups, acceptedGroups, leftGroups, mutedGroups, deletedClips } = saved
+  save(keyFor(pk), { heard, accepted, groups, acceptedGroups, leftGroups, mutedGroups, deletedClips, messages: [] } satisfies Saved)
   // If the browser won't write the shorter copy, none is kept.
   if (load<Saved | null>(keyFor(pk), null)?.messages.length) try { localStorage.removeItem(keyFor(pk)) } catch { /* private */ }
 }
 interface Saved { heard: string[]; accepted: string[]; groups: Record<string, LocalGroup>; acceptedGroups?: string[]; leftGroups?: string[]; mutedGroups?: string[]; messages: Message[]; hearts?: Record<string, string[]>; zaps?: Record<string, ChatZap>
-  doneJoins?: string[]; asked?: Chats['asked']
+  doneJoins?: string[]; asked?: Chats['asked']; deletedClips?: string[]
   /** When the inbox was last read: the next check asks from there. Never taken from a note, whose date the sender writes. */
   checkedAt?: number }
 
@@ -106,7 +108,7 @@ function persist() {
     // Only what's needed to show the list straight away; the voice notes themselves stay encrypted on the server.
     // Marmot notes are kept by Marmot itself (in this browser's database), so they aren't saved twice.
     messages: s.messages.filter(m => m.via !== 'marmot').slice(0, 300), hearts: s.hearts, zaps: s.zaps,
-    checkedAt: lastFetch || undefined, doneJoins: [...s.doneJoins].slice(-500), asked: s.asked,
+    checkedAt: lastFetch || undefined, doneJoins: [...s.doneJoins].slice(-500), asked: s.asked, deletedClips: [...s.deletedClips],
   } satisfies Saved)
 }
 
@@ -122,7 +124,7 @@ function configure(pk: string) {
   useChats.setState({
     owner: pk, messages: saved?.messages ?? [], heard: new Set(saved?.heard ?? []), accepted: new Set(saved?.accepted ?? []),
     localGroups: saved?.groups ?? {}, acceptedGroups: new Set(saved?.acceptedGroups ?? []), leftGroups: new Set(saved?.leftGroups ?? []), mutedGroups: new Set(saved?.mutedGroups ?? []), open: null, replyTo: null, waitingNote: null, sending: (sendsUnderWay.get(pk) ?? 0) > 0, loaded: false, failed: false, loading: false, hearts: saved?.hearts ?? {}, zaps: saved?.zaps ?? {}, marmotInfo: {}, marmotHearts: {},
-    doneJoins: new Set(saved?.doneJoins ?? []), asked: saved?.asked ?? {},
+    doneJoins: new Set(saved?.doneJoins ?? []), asked: saved?.asked ?? {}, deletedClips: new Set(saved?.deletedClips ?? []),
   })
   lastFetch = saved?.checkedAt ?? 0
 }
@@ -159,7 +161,9 @@ function add(pk: string, found: Inbox) {
   if (useChats.getState().owner !== pk) return
   const all = new Map(useChats.getState().messages.map(m => [m.id, m]))
   for (const m of found.messages) all.set(m.id, m)
-  const messages = [...all.values()].sort((a, b) => b.createdAt - a.createdAt)
+  // Only your own word deletes a clip, and only one of yours.
+  const deletedClips = new Set([...useChats.getState().deletedClips, ...found.deletions.filter(d => d.sender === pk).map(d => d.clipId)])
+  const messages = [...all.values()].filter(m => !(m.sender === pk && m.clipId && deletedClips.has(m.clipId))).sort((a, b) => b.createdAt - a.createdAt)
   want([...new Set(messages.flatMap(m => m.participants))])
   const hearts = { ...useChats.getState().hearts }
   for (const r of found.reactions) {
@@ -169,7 +173,7 @@ function add(pk: string, found: Inbox) {
   }
   const zaps = { ...useChats.getState().zaps }
   for (const z of found.zaps) zaps[z.id] = z
-  useChats.setState({ messages, hearts, zaps })
+  useChats.setState({ messages, hearts, zaps, deletedClips })
   answeredInvites(pk, found.messages)
 }
 
@@ -284,6 +288,9 @@ export function isRequest(c: Conversation, s: Chats, follows: Set<string>) {
 export const isFriendsClip = (m: Message, s: Chats) => !!m.clipId && !!m.file
   && (m.sender === s.owner || useSocial.getState().following.has(m.sender) || useFriends.getState().friends.includes(m.sender) || s.accepted.has(m.sender))
 
+/** Your own clip that went to nobody else. */
+export const isOnlyMe = (m: Message, s: Chats) => m.sender === s.owner && !!m.clipId && m.friendCount === 0
+
 /** Clips friends shared with you, and your own, newest first. One per clip: sending again after a
  *  missed friend leaves a second copy of your own. */
 export function friendsClips(s: Chats): Message[] {
@@ -301,14 +308,27 @@ export function clipTitle(m: Message, s: Chats): string | undefined {
   return clip ? clip.title ?? 'Voice note' : 'a clip for friends'
 }
 
-/** Sends the clip to everyone still waiting for it, and keeps your own copy. */
+/** Sends the clip to everyone still waiting for it, and keeps your own copy. One for only you is just kept. */
 export async function shareWithFriends(clip: FriendsClip, progress: (sent: number) => void) {
-  const m = await sendToFriends(clip, progress)
+  const m = clip.onlyMe ? await keepForMe(clip) : await sendToFriends(clip, progress)
   const s = useChats.getState()
   if (s.owner !== m.sender) return
   opened.set(m.id, URL.createObjectURL(clip.audio))
   useChats.setState({ messages: [m, ...s.messages.filter(x => x.id !== m.id)], heard: new Set([...s.heard, m.id]) })
   persist()
+}
+
+/** Deletes one of your Friends or Only me clips from your devices and the servers. Throws, with nothing deleted, when no relay took it.
+ *  Returns whether the servers confirmed its file is gone too. */
+export async function deleteOwnClip(m: Message): Promise<boolean> {
+  const clean = await deleteClip(m)
+  const s = useChats.getState()
+  if (s.owner !== m.sender) return clean
+  useChats.setState({ messages: s.messages.filter(x => x.sender !== m.sender || x.clipId !== m.clipId), deletedClips: new Set([...s.deletedClips, m.clipId!]) })
+  persist()
+  const url = opened.get(m.id)
+  if (url) { opened.delete(m.id); URL.revokeObjectURL(url) }
+  return clean
 }
 
 /** Voice notes opened on this page, so each is downloaded and decrypted once. */

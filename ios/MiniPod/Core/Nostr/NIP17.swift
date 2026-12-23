@@ -27,6 +27,10 @@ enum NIP17 {
     /// their own note addressed only to them, so nobody sees who else got it. Other apps show it as
     /// a normal private voice note. In the sender's own copy a second value counts the friends.
     static let clipTag = "minipod-clip"
+    /// In your own copy of a clip for Friends or only you: the one-time key its file was stored with, which can delete it.
+    static let fileKeyTag = "minipod-file-key"
+    /// Deletes your own clip, by its clip id, on every device of yours (sealed like the rest).
+    static let deleteKind = 5
     /// On an answer, heart or zap: the Friends clip it's about. The sender's copy of the clip has
     /// another note id than the friend's, so the `e` tag alone would point to nothing there.
     static let aboutClipTag = "minipod-about-clip"
@@ -177,6 +181,8 @@ enum NIP17 {
         var clipId: String? = nil
         var title: String? = nil
         var friendCount: Int? = nil
+        /// Your own copy of a clip: the key its file was stored with, which can delete it.
+        var fileKey: String? = nil
         /// The Friends clip this note answers.
         var aboutClip: String? = nil
         /// Set when the note is a MiniPicks clip waiting to be approved.
@@ -213,10 +219,16 @@ enum NIP17 {
             message.invite = invite.lowercased()
             if let join = rumor.value(InviteLink.joinTag), join.count == 36 { message.join = join.lowercased() }
         }
+        if message.clipId != nil, message.friendCount != nil, let key = rumor.value(fileKeyTag), key.count == 64, key.allSatisfy(\.isHexDigit) {
+            message.fileKey = key
+        }
         message.joined = message.participants.count == 2 && message.join == nil && rumor.kind == chatMessageKind && rumor.content.isEmpty
             && rumor.value(InviteLink.joinedTag) == "1"
         return message
     }
+
+    /// The clip id in your note that you deleted a clip of yours.
+    static func deletedClip(_ rumor: Rumor) -> String? { rumor.kind == deleteKind ? clipId(rumor) : nil }
 
     private static func parseNote(_ rumor: Rumor) -> Message? {
         let participants = Set(rumor.values("p") + [rumor.pubkey])

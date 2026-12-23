@@ -31,11 +31,14 @@ data class AudioPost(
     val nostrEvent: NostrEvent? = null,
     /**
      * A clip a friend shared with Friends only: how many friends got it (0 when it's someone
-     * else's, they don't say). Null for public clips. These never touch relays or the saved feed.
+     * else's, they don't say), or [ONLY_ME]. Null for public clips. These never touch relays or the saved feed.
      */
     val friendsOnly: Int? = null
 ) {
     val isFriendsOnly: Boolean get() = friendsOnly != null
+    val isOnlyMe: Boolean get() = friendsOnly == ONLY_ME
+    /** Whether this Friends clip is still in the list, maybe as a newer copy of the same clip. */
+    fun staysIn(clips: List<AudioPost>) = clips.any { it.id == id || it.pubkey == pubkey && it.timestamp == timestamp }
 
     val formattedDuration: String
         get() {
@@ -54,4 +57,9 @@ data class AudioPost(
                 else -> "${diffSeconds / 86400}d"
             }
         }
+
+    companion object {
+        /** [friendsOnly] of a clip you kept for yourself. */
+        const val ONLY_ME = -1
+    }
 }

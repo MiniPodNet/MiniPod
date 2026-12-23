@@ -53,6 +53,9 @@ final class PrivateChatStore: ObservableObject {
     /// MiniPicks clips already decided on, by clip id: "published" or "deleted".
     @Published var decidedPicks: [String: String] = [:]
 
+    /// Your clips you deleted, by clip id: relays may still have the sealed note.
+    private var deletedClips: Set<String> = []
+
     private(set) var myPubkey = ""
     /// Marmot (White Noise) chats, behind the same screens.
     let marmot = MarmotService.shared
@@ -125,6 +128,11 @@ final class PrivateChatStore: ObservableObject {
             && (message.sender == myPubkey || friendsAndFollows.contains(message.sender) || accepted.contains(message.sender))
     }
 
+    /// Your own clip that went to nobody else.
+    func isOnlyMe(_ message: NIP17.Message) -> Bool {
+        message.sender == myPubkey && message.clipId != nil && message.friendCount == 0
+    }
+
     /// Clips friends shared with you, and your own, newest first. One per clip: sending again after
     /// a missed friend leaves a second copy of your own.
     func friendsClips(blocked: Set<String>) -> [NIP17.Message] {
@@ -141,11 +149,14 @@ final class PrivateChatStore: ObservableObject {
         return clip.map { $0.title ?? "Voice note" } ?? "a clip for friends"
     }
 
+    /// Sends the clip to everyone still waiting for it, and keeps your own copy. One for only you is just kept.
     func sendToFriends(_ clip: PrivateMessageService.FriendsClip, fileURL: URL, signer: PrivateSigner,
                        blossomServers: [String], progress: @escaping @MainActor (Int) -> Void) async throws {
         guard let service, signer.publicKey == myPubkey else { throw PrivateMessageService.SendError.uploadFailed }
-        let message = try await service.send(clip, audio: { try Data(contentsOf: fileURL) }, signer: signer,
-                                             blossomServers: blossomServers, progress: progress)
+        let audio = { try Data(contentsOf: fileURL) }
+        let message = clip.onlyMe
+            ? try await service.keepForMe(clip, audio: audio, signer: signer, blossomServers: blossomServers)
+            : try await service.send(clip, audio: audio, signer: signer, blossomServers: blossomServers, progress: progress)
         guard signer.publicKey == myPubkey else { return }
         try? FileManager.default.copyItem(at: fileURL, to: newLocalFile(for: message.id, like: fileURL))
         messages.insert(message, at: 0)
@@ -242,6 +253,11 @@ final class PrivateChatStore: ObservableObject {
         let rumors = unsorted.sorted { $0.created_at < $1.created_at }
         var byId = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for message in rumors.compactMap(NIP17.parse) + legacy { byId[message.id] = message }
+        // Only your own word deletes a clip, and only one of yours.
+        let deletions = rumors.filter { $0.pubkey == myPubkey }.compactMap(NIP17.deletedClip)
+        if !deletedClips.isSuperset(of: deletions) { deletedClips.formUnion(deletions); persist() }
+        let gone = byId.values.filter { $0.sender == myPubkey && deletedClips.contains($0.clipId ?? "") }
+        for message in gone { byId[message.id] = nil; forgetFile(message) }
         messages = byId.values.sorted { $0.createdAt > $1.createdAt }
 
         var newHearts = hearts
@@ -255,6 +271,26 @@ final class PrivateChatStore: ObservableObject {
         for zap in rumors.compactMap(NIP17.parseZap) { newZaps[zap.id] = zap }
         chatZaps = newZaps
         answeredInvites(rumors.compactMap(NIP17.parse))
+    }
+
+    /// Deletes one of your Friends or Only me clips from your devices and the servers. Throws, with nothing deleted, when no relay took it.
+    /// Returns whether the servers confirmed its file is gone too.
+    func deleteOwnClip(_ message: NIP17.Message, signer: PrivateSigner) async throws -> Bool {
+        guard let service, signer.publicKey == myPubkey, message.sender == myPubkey, let clipId = message.clipId else { throw PrivateMessageService.SendError.uploadFailed }
+        let clean = try await service.deleteClip(message, signer: signer)
+        guard signer.publicKey == myPubkey else { return clean }
+        deletedClips.insert(clipId)
+        for copy in messages where copy.sender == myPubkey && copy.clipId == clipId {
+            saved.remove(copy.id)
+            forgetFile(copy)
+        }
+        messages.removeAll { $0.sender == myPubkey && $0.clipId == clipId }
+        persist()
+        return clean
+    }
+
+    private func forgetFile(_ message: NIP17.Message) {
+        try? FileManager.default.removeItem(at: localFile(for: message.id))
     }
 
     // MARK: Invite links (docs/invites.md)
@@ -748,6 +784,7 @@ final class PrivateChatStore: ObservableObject {
         mutedPeers = Set(stored["mutedPeers"] as? [String] ?? [])
         decidedPicks = stored["decidedPicks"] as? [String: String] ?? [:]
         marmotGroups = stored["marmotGroups"] as? [String: String] ?? [:]
+        deletedClips = Set(stored["deletedClips"] as? [String] ?? [])
         doneJoins = Set(stored["doneJoins"] as? [String] ?? [])
         asked = (stored["asked"] as? Data).flatMap { try? JSONDecoder().decode([String: Asked].self, from: $0) } ?? [:]
         linkNotes = (stored["linkNotes"] as? Data).flatMap { try? JSONDecoder().decode([LinkNote].self, from: $0) } ?? []
@@ -773,6 +810,7 @@ final class PrivateChatStore: ObservableObject {
             "mutedPeers": Array(mutedPeers),
             "decidedPicks": decidedPicks,
             "marmotGroups": marmotGroups,
+            "deletedClips": Array(deletedClips),
             "doneJoins": Array(doneJoins.suffix(500)),
             "asked": (try? JSONEncoder().encode(asked)) ?? Data(),
             "linkNotes": (try? JSONEncoder().encode(linkNotes.suffix(200))) ?? Data(),

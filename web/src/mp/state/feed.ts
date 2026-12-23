@@ -1,16 +1,16 @@
 // The Listen feed: what's loaded, what's playing, and what plays next. Mirrors iOS FeedViewModel.
 import { create } from 'zustand'
 import { MINIPICKS_OWNER, now, shortNpub } from '../core/nostr'
-import { matches, NO_FILTERS, type Filters, type Sort } from '../core/filters'
+import { isDefault, matches, NO_FILTERS, RANGES, type Filters, type Sort } from '../core/filters'
 import { feedPlayer, preload, setMediaSession } from '../core/player'
-import { clipFrom, titleOf, type Clip } from '../core/posts'
+import { clipFrom, ONLY_ME, titleOf, type Clip } from '../core/posts'
 import { FILE_KIND, type Message } from '../core/private'
 import { pool } from '../core/relays'
 import { load, save } from '../core/storage'
 import type { NostrEvent } from '../core/nostr'
 import { haptic, openSheet, toast, useApp } from './app'
 import { me, signedIn, useAuth } from './auth'
-import { friendsClips, markHeard, noteAudio, useChats } from './chats'
+import { friendsClips, isOnlyMe, markHeard, noteAudio, useChats } from './chats'
 import { useFriends } from './friends'
 import { blocked, deleted, heard, hidden, isGone, reported } from './lists'
 import { nameOf, profileOf, want } from './people'
@@ -29,6 +29,8 @@ interface FeedState {
   caughtUp: boolean
   newCount: number
   filters: Filters
+  /** Looking further back for clips that match the filters. */
+  looking: boolean
   sort: Sort
   /** The card whose reply thread is open. */
   thread: string
@@ -51,6 +53,7 @@ export const useFeed = create<FeedState>(set => ({
   caughtUp: false,
   newCount: 0,
   filters: NO_FILTERS,
+  looking: false,
   sort: 'newest',
   thread: '',
   set: patch => set(patch),
@@ -148,7 +151,7 @@ function writeCache() {
 }
 
 /** The oldest public clip on screen: where the next page starts. Friends' clips come from elsewhere. */
-const oldestOf = (clips: Clip[]) => { const list = publicOnly(clips).filter(c => !onTop.has(c.id)); return list.length ? Math.min(...list.map(c => c.timestamp)) : 0 }
+const oldestOf = (clips: Clip[]) => { const list = publicOnly(clips).filter(c => !onTop.has(c.id) && !dug.has(c.id)); return list.length ? Math.min(...list.map(c => c.timestamp)) : 0 }
 
 const unblocked = (clips: Clip[]) => clips.filter(c => !blocked.has(c.pubkey))
 
@@ -193,6 +196,8 @@ export async function loadFeed() {
   emptyPages = 0
   continueAfterPage = false
   loadingMore = false
+  dug.clear()
+  resetDig()
   set({ clips: [], currentId: '', status: 'loading', hasMore: true, caughtUp: false, newCount: 0, thread: '' })
 
   firstFetch = true
@@ -216,6 +221,7 @@ export async function loadFeed() {
   else show(fetched, true)
   firstFetch = false
   placeFriendClips()
+  digIfFew()
   // Slow relays answer a moment later. While nobody has started a clip, what they found goes
   // straight in, once, rather than waiting behind "N new" above an older clip.
   setTimeout(() => { if (mine === generation && !started && get().newCount) showNew(false) }, 4000)
@@ -294,6 +300,7 @@ async function startOlder() {
 }
 
 export async function loadMore() {
+  if (!isDefault(get().filters)) return dig()
   if (!get().hasMore || loadingMore || !oldest) return
   loadingMore = true
   const mine = generation
@@ -310,6 +317,7 @@ export async function loadMore() {
     const known = new Set(get().clips.map(c => c.id))
     const fresh = more.filter(c => !known.has(c.id))
     oldest = Math.min(oldest, ...more.map(c => c.timestamp))
+    for (const c of more) dug.delete(c.id)
     set({ clips: sorted([...get().clips, ...fresh]) })
     placeFriendClips()
     enrich(fresh)
@@ -321,6 +329,71 @@ export async function loadMore() {
     }
   }
   set({ status: 'loaded' })
+}
+
+// MARK: Finding clips that match the filters
+// The clips on screen are only the newest few, and a topic may have none among them. So with a
+// filter on, the chosen feeds are read further back, heard clips included, and what matches is added.
+
+const ENOUGH = 10
+/** Clips found this way. They can be much older than the feed's pages, so paging ignores them. */
+const dug = new Set<string>()
+let digs = 0
+let digCursor: number | undefined
+let digDone = false
+/** The filters hid the playing clip and left nothing: the first match found plays in its place. */
+let playFound = false
+
+function resetDig() {
+  digs++
+  digCursor = undefined
+  digDone = false
+  playFound = false
+  if (get().looking) set({ looking: false })
+}
+function digIfFew() {
+  if (!isDefault(get().filters) && get().clips.filter(isVisible).length < ENOUGH) void dig()
+}
+
+async function dig() {
+  if (digDone || get().looking || get().status === 'loading') return
+  const mine = digs
+  set({ looking: true })
+  let added = 0, empty = 0
+  for (let page = 0; page < 6 && added < ENOUGH && !digDone; page++) {
+    const { feeds, replies, filters } = get()
+    const got = unblocked(await fetchPage(feeds, replies, 100, digCursor).catch(() => [] as Clip[]))
+    if (mine !== digs) return
+    if (!got.length) {
+      // One empty page can be a timeout.
+      if (++empty < 2) continue
+      digDone = pool.connectedCount > 0
+      break
+    }
+    empty = 0
+    digCursor = Math.min(...got.map(c => c.timestamp)) - 1
+    const window = RANGES.find(r => r.id === filters.range)!.seconds
+    if (window && digCursor < now() - window) digDone = true
+    const known = new Set(get().clips.map(c => c.id))
+    const fresh = got.filter(c => !known.has(c.id) && isVisible(c))
+    if (!fresh.length) continue
+    added += fresh.length
+    for (const c of fresh) dug.add(c.id)
+    set({ clips: sorted([...get().clips, ...fresh]) })
+    const clip = currentClip()
+    if (!clip || !isVisible(clip)) {
+      set({ currentId: get().clips.find(isVisible)?.id ?? '' })
+      if (playFound) playCurrent()
+    }
+    playFound = false
+    enrich(fresh)
+  }
+  set({ looking: false })
+  if (!continueAfterPage) return
+  const next = nextAfter(get().currentId)
+  if (next) { continueAfterPage = false; set({ currentId: next.id }); playCurrent() }
+  else if (!digDone && continuation++ < 8) void dig()
+  else continueAfterPage = false
 }
 
 /** Names and counts from relays. Asking about a friend's clip would tell them it exists. */
@@ -397,7 +470,7 @@ function asClip(m: Message): Clip {
   const known = asClips.get(m.id)
   if (known) return known
   const clip: Clip = {
-    id: m.id, pubkey: m.sender, name: shortNpub(m.sender), title: m.title ?? '', description: '', tags: [], audioUrl: '', friends: m.friendCount ?? 0,
+    id: m.id, pubkey: m.sender, name: shortNpub(m.sender), title: m.title ?? '', description: '', tags: [], audioUrl: '', friends: isOnlyMe(m, useChats.getState()) ? ONLY_ME : m.friendCount ?? 0,
     duration: Math.round(m.file?.duration ?? 0), timestamp: m.createdAt, likes: 0, zaps: 0, reposts: 0, replies: 0, saves: 0,
     liked: false, saved: false, zapped: false, reposted: false,
     event: { id: m.id, pubkey: m.sender, created_at: m.createdAt, kind: FILE_KIND, tags: [], content: '', sig: '' },
@@ -415,6 +488,9 @@ function newFriendClips(): Clip[] {
 }
 
 /** Puts friends' clips among the public ones by time, keeping the playing clip where it is. */
+/** The same clip for Friends, maybe as a newer copy. */
+const sameClip = (a: Clip, b: Clip) => a.id === b.id || (!isPublic(a) && !isPublic(b) && a.pubkey === b.pubkey && a.timestamp === b.timestamp)
+
 function placeFriendClips() {
   // Only Listen, on screen with nothing over it, may start a friend's clip by itself.
   const app = useApp.getState()
@@ -433,7 +509,7 @@ function placeFriendClips() {
   const waiting = new Set(started ? newFriendClips().map(c => c.id) : [])
   // Older than the public clips loaded so far: they come with those pages.
   const from = hasMore ? oldest : 0
-  const added = wanted.filter(c => !shown.has(c.id) && !waiting.has(c.id) && c.timestamp >= from)
+  const added = wanted.filter(c => !shown.has(c.id) && !waiting.has(c.id) && c.timestamp >= from && !clips.some(o => o.id === currentId && sameClip(o, c)))
   const kept = clips.filter(c => isPublic(c) || known.has(c.id) || c.id === currentId)
   if (added.length || kept.length !== clips.length) {
     const list = sorted([...kept, ...added])
@@ -468,8 +544,28 @@ function putAndPlay(id: string) {
 function refreshFriendClips() {
   const next = signedIn() ? friendsClips(useChats.getState()).map(asClip) : []
   if (next.length === friendClips.length && next.every((c, i) => c === friendClips[i])) return
+  // Your own clip leaves the list only when you delete it, here or on another device. Sent again to a
+  // friend who missed it, it's still there: the new copy has the same second.
+  const gone = new Set([...friendClips, ...get().clips].filter(c => !isPublic(c) && c.pubkey === me() && !next.some(n => sameClip(n, c))).map(c => c.id))
   friendClips = next
+  if (gone.size) dropClips(gone)
   placeFriendClips()
+}
+
+/** Deleted clips leave at once, even the playing one: the next clip takes its place. */
+function dropClips(gone: Set<string>) {
+  for (const id of gone) asClips.delete(id)
+  if (gone.has(useApp.getState().expanded?.id ?? '')) useApp.setState({ expanded: null })
+  const wasCurrent = gone.has(get().currentId)
+  const { clips, currentId } = get()
+  const at = clips.findIndex(c => c.id === currentId)
+  const stays = (c: Clip) => !gone.has(c.id) && isVisible(c)
+  const next = wasCurrent ? clips.slice(at + 1).find(stays) ?? clips.slice(0, Math.max(at, 0)).reverse().find(stays) : undefined
+  const wasPlaying = wasCurrent && (feedPlayer.current.state === 'playing' || feedPlayer.current.state === 'loading')
+  if (wasCurrent) feedPlayer.stop()
+  set({ clips: clips.filter(c => !gone.has(c.id)), ...(wasCurrent ? { currentId: next?.id ?? '' } : {}) })
+  if (!get().clips.length && get().status === 'loaded') set({ status: 'empty' })
+  if (next && wasPlaying) playCurrent()
 }
 
 /** Another account took over: nothing of the last one stays on screen or in the player. */
@@ -590,7 +686,7 @@ export function skip(step: 1 | -1): Clip | undefined {
 function advance() {
   const next = nextAfter(get().currentId)
   if (next) { set({ currentId: next.id }); return playCurrent() }
-  if (!get().hasMore) return
+  if (isDefault(get().filters) ? !get().hasMore : digDone) return
   continueAfterPage = true
   continuation = 0
   void loadMore()
@@ -629,9 +725,16 @@ export function chooseFeeds(feeds: Feed[]) {
 }
 export function setReplies(on: boolean) { set({ replies: on }); void loadFeed() }
 export function setFilters(filters: Filters) {
+  resetDig()
   set({ filters })
   const clip = currentClip()
-  if (clip && !isVisible(clip)) moveOff()
+  if (clip && !isVisible(clip)) {
+    const wasPlaying = feedPlayer.current.state === 'playing' || feedPlayer.current.state === 'loading'
+    moveOff()
+    playFound = wasPlaying && !get().clips.some(isVisible)
+  }
+  countNew()
+  digIfFew()
 }
 export function setSort(sort: Sort) { set({ sort }); set({ clips: sorted(get().clips) }) }
 

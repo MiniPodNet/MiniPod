@@ -5,7 +5,7 @@ import {
 } from 'lucide-react'
 import { isDefault, LANGUAGES, MORE_LANGUAGES, NEWS_DAYS, NO_FILTERS, RANGES, SORTS, TOPICS, topicsLabel, type Filters } from '../core/filters'
 import { feedPlayer } from '../core/player'
-import type { Clip } from '../core/posts'
+import { ONLY_ME, type Clip } from '../core/posts'
 import { openSheet, toast, useApp } from '../state/app'
 import { ShareMeButton } from './LinkInvite'
 import { signedIn, useAuth } from '../state/auth'
@@ -25,7 +25,7 @@ import { canMakeVideo, shareClipVideo } from './clipVideo'
 const HEADER = 58, PILLS = 42
 
 export function Listen() {
-  const { clips, currentId, status, hasMore, caughtUp, newCount, filters, feeds } = useFeed()
+  const { clips, currentId, status, hasMore, caughtUp, newCount, filters, feeds, looking } = useFeed()
   const barHidden = useApp(s => s.barHidden)
   const [menu, setMenu] = useState<'feed' | 'topics' | 'time' | null>(null)
   const [more, setMore] = useState<Clip | null>(null)
@@ -106,6 +106,7 @@ export function Listen() {
         <div className="col" style={{ paddingBottom: visible.length ? '58vh' : 130 }}>
           {pull > 8 && <div className="dim" style={{ display: 'grid', placeItems: 'center', height: pull, opacity: pull / 60 }}><Spinner /></div>}
           {!clips.length && status === 'loading' ? <div aria-label="Loading clips">{[0, 1, 2, 3].map(i => <LoadingCard key={i} seed={i} />)}</div>
+            : !visible.length && looking ? <div role="status" className="center" style={{ padding: '80px 32px' }}><Spinner /><div className="meta" style={{ marginTop: 12 }}>Looking for clips…</div></div>
             : !visible.length ? <Empty any={clips.length > 0} filters={filters} failed={status === 'failed'} feeds={feeds} />
               : <>
                 {caughtUp && <CaughtUp picks={onlyPicks} />}
@@ -115,7 +116,7 @@ export function Listen() {
                   <FeedCard clip={c} current={c.id === currentId} isHeard={(caughtUp || c.id !== currentId) && heard.has(c)} onMore={onMore} onPlay={tap}
                     stacked={c.id === currentId ? 0 : 1} />
                 </div>)}
-                {status === 'more' ? <div className="dim" style={{ display: 'grid', placeItems: 'center', padding: 18 }}><Spinner /></div>
+                {status === 'more' || looking ? <div className="dim" style={{ display: 'grid', placeItems: 'center', padding: 18 }}><Spinner /></div>
                   : !hasMore && (
                     <div className="center" style={{ padding: '28px 32px' }}>
                       <CircleCheck size={28} style={{ margin: '0 auto 8px', color: 'var(--icon)' }} />
@@ -164,8 +165,8 @@ const FeedCard = memo(function FeedCard(p: FeedCardProps) { return p.clip.friend
 function FriendCard({ clip, current, isHeard, onPlay, stacked }: FeedCardProps) {
   const mine = useAuth(s => s.pubkey) === clip.pubkey
   const actions = useFriendActions(clip.id)
-  const audience = useMemo<Audience>(() => ({ kind: 'friends', count: clip.friends ?? 0 }), [clip.friends])
-  return <Card clip={clip} current={current} isHeard={isHeard} actions={actions} showFollow={false} audience={audience} onAudience={mine ? () => openSheet({ type: 'friends' }) : undefined}
+  const audience = useMemo<Audience>(() => (clip.friends === ONLY_ME ? { kind: 'me' } : { kind: 'friends', count: clip.friends ?? 0 }), [clip.friends])
+  return <Card clip={clip} current={current} isHeard={isHeard} actions={actions} showFollow={false} audience={audience} onAudience={mine && clip.friends !== ONLY_ME ? () => openSheet({ type: 'friends' }) : undefined}
     onReply={mine ? undefined : () => replyToClip(clip.id)} onPlay={() => onPlay(clip.id)} onExpand={() => expand(clip)} stacked={stacked} />
 }
 
@@ -198,7 +199,7 @@ function CaughtUp({ picks }: { picks: boolean }) {
 function Empty({ any, filters, failed, feeds }: { any: boolean; filters: Filters; failed: boolean; feeds: Feed[] }) {
   const plain = isDefault(filters)
   const title = any ? (plain ? 'Nothing new here.' : 'Nothing matches these filters.') : failed ? "Couldn't load the feed" : 'Nothing here yet'
-  const text = any ? (plain ? `News older than ${NEWS_DAYS} days leaves the feeds.` : 'Only clips loaded so far are filtered. Clear the filters to hear more.')
+  const text = any ? (plain ? `News older than ${NEWS_DAYS} days leaves the feeds.` : 'No clips like this in your feeds yet. Try another topic, or add Global from the feed menu.')
     : failed ? "MiniPod couldn't reach any relay. Check your connection." : feeds.includes('following') ? 'Clips from people you follow show up here.' : ''
   return (
     <div className="center stack" style={{ alignItems: 'center', gap: 14, padding: '80px 32px' }}>

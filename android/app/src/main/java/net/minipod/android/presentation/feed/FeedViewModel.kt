@@ -47,6 +47,7 @@ import net.minipod.android.core.services.ProfileService
 import net.minipod.android.core.services.ReactionsService
 import net.minipod.android.domain.models.AudioPost
 import net.minipod.android.domain.models.UserProfile
+import net.minipod.android.presentation.mp.MPClipFilters
 import net.minipod.android.presentation.mp.MPStore
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -71,7 +72,9 @@ data class FeedUiState(
     /** The same for the other feeds and mixes. */
     val feedCaughtUp: Boolean = false,
     /** Bumped when something outside the list (a hidden clip, the filters) changes what shows. */
-    val revision: Int = 0
+    val revision: Int = 0,
+    /** Looking further back for clips that match the filters. */
+    val looking: Boolean = false
 ) {
     val currentPost: AudioPost? get() = posts.getOrNull(currentIndex)
     val isLoading: Boolean get() = status == FeedStatus.Loading
@@ -100,6 +103,7 @@ class FeedViewModel(
     private companion object {
         const val SILENT_KEY = "mp.silentClips"
         const val PAGE = 20
+        const val ENOUGH_MATCHES = 10
         const val FEEDS_KEY = "feeds"
     }
 
@@ -118,15 +122,23 @@ class FeedViewModel(
     var suppressAutoAdvance = false
 
     /** Hides clips the listener filtered out (topic, language, time). They stay loaded. */
-    var clipFilter: (AudioPost) -> Boolean = { true }
-        set(value) { field = value; update { it.copy(revision = it.revision + 1) } }
+    private var filters = MPClipFilters()
+
+    fun setFilters(value: MPClipFilters) {
+        if (value == filters) return
+        filters = value
+        resetDig()
+        update { it.copy(revision = it.revision + 1) }
+        leaveHiddenClip()
+        digIfFew()
+    }
 
     private val hiddenIds = mutableSetOf<String>()
 
     fun isVisible(post: AudioPost): Boolean =
         // Topics and languages are for public clips; a friend's clip always shows.
         post.id !in hiddenIds && (post.isFriendsOnly || !MPDeletedClips.contains(post.id) && !MPReportedClips.contains(post.id) &&
-            clipFilter(post))
+            filters.matches(post))
 
     private var bookmarks = BookmarkSnapshot()
     private var bookmarksLoaded = false
@@ -250,6 +262,7 @@ class FeedViewModel(
                 else -> applyFresh(fetched, save = true)
             }
             placeFriendClips()
+            digIfFew()
             // Slow relays answer a moment later. While nobody has started a clip, what they found goes
             // straight in, once, rather than waiting behind "N new" above an older clip.
             delay(4_000)
@@ -312,7 +325,7 @@ class FeedViewModel(
         val currentId = if (keepCurrent) state.currentPost?.id else null
         val sorted = sorted(posts.distinctBy { it.id }, state.clipSort)
         // (A clip opened from search or a link can be old: paging ignores it.)
-        val public = publicOnly(sorted).filter { it.id !in onTop }
+        val public = publicOnly(sorted).filter { it.id !in onTop && it.id !in dug }
         oldestTimestamp = public.filter { it.replyToId == null }.minOfOrNull { it.timestamp } ?: public.minOfOrNull { it.timestamp }
         val index = sorted.indexOfFirst { it.id == currentId }
         update { it.copy(posts = sorted, currentIndex = if (index >= 0) index else it.currentIndex.coerceIn(0, maxOf(sorted.size - 1, 0))) }
@@ -369,6 +382,8 @@ class FeedViewModel(
         failedIds.clear()
         placed.clear()
         onTop.clear()
+        dug.clear()
+        resetDig()
         playingId = null
         oldestTimestamp = null
         feedSource.stopPendingUpdates()
@@ -380,6 +395,7 @@ class FeedViewModel(
     }
 
     fun loadMore() {
+        if (filters != MPClipFilters()) { viewModelScope.launch { dig() }; return }
         val until = oldestTimestamp ?: return
         if (!state.hasMore || isLoadingMore) return
         viewModelScope.launch { loadPage(until) }
@@ -407,6 +423,7 @@ class FeedViewModel(
             emptyPages = 0
             val shown = state.posts.map { it.id }.toSet()
             val fresh = more.filter { it.id !in shown }
+            dug -= more.map { it.id }.toSet()
             setPosts(state.posts + fresh)
             // A page of clips already on screen still moves the cursor, so paging can't stick.
             oldestTimestamp = minOf(oldestTimestamp ?: until, more.minOf { it.timestamp })
@@ -426,6 +443,77 @@ class FeedViewModel(
         }
         if (!isLoadingMore) update { it.copy(status = FeedStatus.Loaded) }
         placeFriendClips()
+    }
+
+    // Finding clips that match the filters. The clips on screen are only the newest few, and a topic
+    // may have none among them. So with a filter on, the chosen feeds are read further back, heard
+    // clips included, and what matches is added.
+
+    /** Clips found this way. They can be much older than the feed's pages, so paging ignores them. */
+    private val dug = HashSet<String>()
+    private var digs = 0
+    private var digCursor: Long? = null
+    private var digDone = false
+
+    private fun resetDig() {
+        digs += 1
+        digCursor = null
+        digDone = false
+        if (state.looking) update { it.copy(looking = false) }
+    }
+
+    private fun digIfFew() {
+        if (filters != MPClipFilters() && state.posts.count(::isVisible) < ENOUGH_MATCHES) viewModelScope.launch { dig() }
+    }
+
+    private suspend fun dig() {
+        // While the feed itself is still on its way, it looks for more when it's there.
+        if (digDone || state.looking || state.status == FeedStatus.Idle || state.status == FeedStatus.Loading) return
+        val mine = digs
+        update { it.copy(looking = true) }
+        var added = 0
+        var empty = 0
+        for (page in 0 until 6) {
+            if (added >= ENOUGH_MATCHES || digDone) break
+            val got = feedSource.fetchPosts(state.selection, 100, digCursor)
+            if (mine != digs) return
+            if (got.isEmpty()) {
+                // One empty page can be a timeout.
+                if (++empty < 2) continue
+                digDone = relayPool.connectedCount.value > 0
+                break
+            }
+            empty = 0
+            val oldest = got.minOf { it.timestamp }
+            digCursor = oldest - 1
+            filters.range.seconds?.let { if (oldest < System.currentTimeMillis() / 1000 - it) digDone = true }
+            val known = state.posts.map { it.id }.toSet()
+            val blocked = blockList.blocked.value
+            val fresh = got.filter { it.id !in known && it.pubkey !in blocked && isVisible(it) }.distinctBy { it.id }
+            if (fresh.isEmpty()) continue
+            added += fresh.size
+            dug += fresh.map { it.id }
+            setPosts(state.posts + fresh)
+            // The filters had hidden the current clip and left nothing: the first match takes its place.
+            if (state.currentPost?.let(::isVisible) != true) {
+                val index = state.posts.indexOfFirst(::isVisible)
+                if (audioPlayer.isFeedPlayback && audioPlayer.state.value.isPlaying) playIndex(index)
+                else {
+                    // The old clip's position doesn't show on the new card.
+                    if (audioPlayer.isFeedPlayback) { audioPlayer.stop(); playingId = null }
+                    update { it.copy(currentIndex = index) }
+                }
+            }
+            enrich(fresh)
+        }
+        update { it.copy(looking = false) }
+        if (!continueAfterPage) return
+        val next = nextPlayable(state.currentIndex)
+        when {
+            isOnCurrent() && next != null -> playIndex(next)
+            isOnCurrent() && !digDone && continuationPages < 8 -> { continuationPages += 1; viewModelScope.launch { dig() } }
+            else -> continueAfterPage = false
+        }
     }
 
     /** One page through the FeedSource; in MiniPicks, the unheard clips (see iOS). */
@@ -574,8 +662,31 @@ class FeedViewModel(
 
     fun showFriendClips(clips: List<AudioPost>) {
         if (clips == friendClips) return
+        // Your own clip leaves the list only when you delete it, here or on another device. Sent again to
+        // a friend who missed it, it's still there: the new copy has the same second.
+        val gone = (friendClips + state.posts.filter { it.isFriendsOnly }).filter { isMine(it) && !it.staysIn(clips) }.map { it.id }.toSet()
         friendClips = clips
+        if (gone.isNotEmpty()) dropClips(gone)
         placeFriendClips()
+    }
+
+    /** A newer copy of the Friends clip that's current: one card is enough. */
+    private fun isCurrentCopy(post: AudioPost) = state.currentPost?.let { it.isFriendsOnly && post.staysIn(listOf(it)) } == true
+
+    /** Deleted clips leave at once, even the playing one: the next clip takes its place. */
+    private fun dropClips(gone: Set<String>) {
+        val posts = state.posts
+        if (posts.none { it.id in gone }) return
+        val wasCurrent = state.currentPost?.id in gone
+        val index = state.currentIndex
+        fun stays(p: AudioPost) = p.id !in gone && isVisible(p)
+        val next = if (wasCurrent) posts.drop(index + 1).firstOrNull(::stays) ?: posts.take(index).lastOrNull(::stays) else state.currentPost
+        val wasPlaying = wasCurrent && audioPlayer.isActive
+        if (wasCurrent) { audioPlayer.stop(); playingId = null }
+        setPosts(posts.filter { it.id !in gone })
+        val at = state.posts.indexOfFirst { it.id == next?.id }
+        update { it.copy(currentIndex = at.coerceAtLeast(0), status = if (it.posts.isEmpty() && it.status == FeedStatus.Loaded) FeedStatus.Empty else it.status) }
+        if (wasPlaying && at >= 0) playIndex(at)
     }
 
     /** Another account took over: the last one's private clips leave the screen and the player. */
@@ -614,7 +725,7 @@ class FeedViewModel(
         val waiting = if (untouched) emptySet() else newFriendClips().map { it.id }.toSet()
         // Older than the public clips loaded so far: they come with those pages.
         val oldest = if (state.hasMore) oldestTimestamp ?: 0 else 0
-        val added = wanted.filter { it.id !in shown && it.id !in waiting && it.timestamp >= oldest }
+        val added = wanted.filter { it.id !in shown && it.id !in waiting && it.timestamp >= oldest && !isCurrentCopy(it) }
         val currentId = state.currentPost?.id
         val merged = state.posts.mapNotNull { if (!it.isFriendsOnly) it else known[it.id] ?: it.takeIf { p -> p.id == currentId } } + added
         if (merged != state.posts) {
@@ -766,7 +877,7 @@ class FeedViewModel(
     private fun advance() {
         val next = nextPlayable(state.currentIndex)
         if (next != null) { playIndex(next); return }
-        if (!state.hasMore) return
+        if (if (filters == MPClipFilters()) !state.hasMore else digDone) return
         continueAfterPage = true
         loadMore()
     }
@@ -808,7 +919,7 @@ class FeedViewModel(
     }
 
     /** After a filter change, moves off a clip the filters now hide. */
-    fun leaveHiddenClip() {
+    private fun leaveHiddenClip() {
         val current = state.currentPost ?: return
         if (isVisible(current)) return
         val index = state.posts.indexOfFirst(::isVisible)

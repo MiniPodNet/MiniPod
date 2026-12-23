@@ -317,7 +317,12 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
             if (!signedIn) emptyList() else privateStore.friendsClips(privateArea.blocked).map { m -> mpFriendPost(privateStore, m) }
         }
     }
-    LaunchedEffect(friendPosts) { feedVM.showFriendClips(friendPosts) }
+    LaunchedEffect(friendPosts) {
+        // Deleted while open: close it, as the clip is gone.
+        val open = feedVM.uiState.value.posts.firstOrNull { it.id == expandedId }
+        if (open?.isFriendsOnly == true && open.pubkey == privateStore.myPubkey && !open.staysIn(friendPosts)) { expandedId = null; loosePost = null }
+        feedVM.showFriendClips(friendPosts)
+    }
     feedVM.audioPlayer.friendAudio = { id ->
         val m = privateStore.messages.first { it.id == id }
         Uri.fromFile(privateStore.audioFile(m))
@@ -495,10 +500,7 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
         }
     }
 
-    LaunchedEffect(filters) {
-        feedVM.clipFilter = { filters.matches(it) }
-        feedVM.leaveHiddenClip()
-    }
+    LaunchedEffect(filters) { feedVM.setFilters(filters) }
     LaunchedEffect(feedVM) { feedVM.bookmarkError.collect { toasts.show(it, ToastType.Error) } }
     LaunchedEffect(pubkey) { showNotifications = false; notifications.observe(pubkey) }
     LaunchedEffect(signedIn) { if (!signedIn && tab == "profile") tab = "listen" }
@@ -919,6 +921,24 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
                 }
             } + if (nwc.client.value == null) listOf(MPChoice("Connect a wallet") { showSettings = true }) else emptyList()
         }
+        MPChoiceSheet(
+            privateArea.deleteTarget, { privateArea.deleteTarget = null }, { "Delete this clip?" },
+            {
+                if (privateStore.isOnlyMe(it)) "It's removed from all your devices. This can't be undone."
+                else "It's removed from all your devices. Friends who already played it may still have it. This can't be undone."
+            }
+        ) { m ->
+            listOf(MPChoice("Delete", destructive = true) {
+                signInScope.launch {
+                    runCatching { privateStore.deleteOwnClip(m, privateArea.signer() ?: return@launch) }
+                        .onSuccess { clean ->
+                            if (clean) toasts.show("Clip deleted", ToastType.Success)
+                            else toasts.show("Clip deleted. A server may keep a scrambled copy", ToastType.Info)
+                        }
+                        .onFailure { toasts.show("Couldn't delete it. Check your connection and try again", ToastType.Error) }
+                }
+            })
+        }
         // Zaps inside chats: paid from the connected wallet, told only to the chat.
         MPChoiceSheet(
             privateArea.zapTarget, { privateArea.zapTarget = null }, { "Zap ${privateStore.name(it.sender)}" },
@@ -1007,7 +1027,7 @@ fun mpFeedTitle(filter: FeedFilter) = when (filter) {
 private fun mpFriendPost(store: PrivateChatStore, m: net.minipod.android.core.nostr.nips.Nip17.Message) = AudioPost(
     id = m.id, pubkey = m.sender, username = store.name(m.sender), avatarUrl = store.avatar(m.sender), avatarPattern = m.sender.take(6),
     title = m.title.orEmpty(), audioUrl = Uri.fromFile(store.localFile(m.id)).toString(), duration = m.file?.durationSeconds ?: 0,
-    timestamp = m.createdAt, friendsOnly = m.friendCount ?: 0
+    timestamp = m.createdAt, friendsOnly = if (store.isOnlyMe(m)) AudioPost.ONLY_ME else m.friendCount ?: 0
 )
 
 /** Reports scrolling down (hide the bars) and up (show them), with a little slack. */
@@ -1126,12 +1146,18 @@ private fun MPListenTab(
             ) {
                 item("top") { Box(Modifier.fillMaxWidth().heightIn(min = 1.dp)) }
                 when {
+                    visible.isEmpty() && feed.looking -> item("looking") {
+                        Column(Modifier.fillMaxWidth().padding(top = 80.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp), color = palette.secondaryText, strokeWidth = 2.dp)
+                            Text("Looking for clips…", style = MPFont.meta, color = palette.secondaryText)
+                        }
+                    }
                     visible.isEmpty() && feed.posts.isNotEmpty() -> item("none") {
                         val noFilters = filters == MPClipFilters()
                         MPEmptyState(
                             if (noFilters) "Nothing new here." else "Nothing matches these filters.",
                             if (noFilters) "News older than ${MPClipFilters.NEWS_DAYS} days leaves the feeds. Pull down to check for new clips."
-                            else "Only clips loaded so far are filtered. Scroll Global or clear the filters to hear more.",
+                            else "No clips like this in your feeds yet. Try another topic, or add Global from the feed menu.",
                             Modifier.padding(top = 80.dp)
                         ) { if (!noFilters) MPGlassButton("Clear filters", onClick = onClearFilters) }
                     }
@@ -1169,12 +1195,12 @@ private fun MPListenTab(
                                     footer = thread(post),
                                     isSilent = feedVM.isSilent(post),
                                     onReply = if (post.isFriendsOnly && post.pubkey == pubkey) null else ({ onReply(post) }),
-                                    audience = post.audience, onAudience = if (post.isFriendsOnly && post.pubkey == pubkey) onFriends else null,
+                                    audience = post.audience, onAudience = if (post.isFriendsOnly && !post.isOnlyMe && post.pubkey == pubkey) onFriends else null,
                                     position = "%02d/%02d".format(order + 1, visible.size),
                                     replies = if (isCurrent && post.commentsCount > 0) replies(post) else null,
                                     onShelf = true,
                                     // As in the design: the playing card a little wider than the up-next cards.
-                                    modifier = Modifier.padding(horizontal = if (isCurrent) 10.dp else 12.dp).padding(bottom = if (isCurrent) 14.dp else 6.dp)
+                                    modifier = Modifier.padding(horizontal = if (isCurrent) 10.dp else 12.dp).padding(bottom = 14.dp)
                                 )
                             }
                         }

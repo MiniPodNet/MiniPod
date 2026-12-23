@@ -94,14 +94,19 @@ class BlossomUploader(
 
     /**
      * Deletes a private note's file with the one-time key it was stored with. Best effort: a server
-     * that can't be reached keeps a scrambled file nobody has the key to.
+     * that can't be reached keeps a scrambled file nobody has the key to. [stored]: where the file is,
+     * asked as well as the usual servers. Returns how many servers said it's deleted.
      */
-    suspend fun deletePrivateNote(sha256: String, keyHex: String) {
-        val header = runCatching { authHeader(sha256, signerFor(net.minipod.android.core.nostr.nips.Nip19.hexToBytes(keyHex)), "delete", "Delete voice note") }.getOrNull() ?: return
-        withContext(Dispatchers.IO) {
-            for (server in PRIVATE_NOTE_SERVERS) runCatching {
-                privateClient.newCall(Request.Builder().url("$server/$sha256").delete().addHeader("Authorization", header).build()).execute().close()
-            }
+    suspend fun deletePrivateNote(sha256: String, keyHex: String, stored: List<String> = emptyList()): Int {
+        val header = runCatching { authHeader(sha256, signerFor(net.minipod.android.core.nostr.nips.Nip19.hexToBytes(keyHex)), "delete", "Delete voice note") }.getOrNull() ?: return 0
+        val origins = stored.mapNotNull { url ->
+            val u = net.minipod.android.core.nostr.URLSafety.publicHttps(url)?.let { runCatching { java.net.URI(it.toString()) }.getOrNull() }
+            u?.host?.let { "https://" + it + (if (u.port > 0) ":${u.port}" else "") }
+        }
+        return withContext(Dispatchers.IO) {
+            (PRIVATE_NOTE_SERVERS + origins).distinct().count { server -> runCatching {
+                privateClient.newCall(Request.Builder().url("$server/$sha256").delete().addHeader("Authorization", header).build()).execute().use { it.isSuccessful }
+            }.getOrDefault(false) }
         }
     }
 

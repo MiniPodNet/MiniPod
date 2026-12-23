@@ -1,7 +1,7 @@
 // Speak → Record, one step at a time: the big mic first, then who can hear it: everyone, or only your
-// friends. Mirrors iOS MPRecordView.swift and Android MPRecord.kt.
+// friends, or nobody but you. Mirrors iOS MPRecordView.swift and Android MPRecord.kt.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, Globe, Lock, Mic, Trash2, Upload, type LucideIcon } from 'lucide-react'
+import { ChevronDown, Globe, Lock, Mic, Trash2, Upload, User, type LucideIcon } from 'lucide-react'
 import { hashtagsIn, isNews, languageName, MAX_HASHTAGS, NEWS_DAYS, parseHashtags, setSpokenLanguage, spokenChoices, spokenLanguage, TOPICS } from '../core/filters'
 import { clock } from '../core/nostr'
 import { FriendsClip, SendError } from '../core/private'
@@ -77,7 +77,7 @@ export function Record() {
 }
 
 const AUDIENCE_KEY = 'mp2.speakAudience'
-type Audience = '' | 'everyone' | 'friends'
+type Audience = '' | 'everyone' | 'friends' | 'me'
 
 /** Everything needed to send the clip, in one place. Also used for drafts. */
 export function PostPanel({ recording, onDone, onError, failed, initial, isDraft }: {
@@ -93,7 +93,7 @@ export function PostPanel({ recording, onDone, onError, failed, initial, isDraft
   // The last choice, or none until the first one, so a first clip is never public by accident.
   // Drafts were written for everyone.
   const [audience, setAudience] = useState<Audience>(() => (isDraft ? 'everyone' : load<Audience>(AUDIENCE_KEY, '')))
-  const choose = (a: Audience) => { haptic(); setAudience(a); save(AUDIENCE_KEY, a) }
+  const choose = (a: Audience) => { haptic(); if (a !== audience) setProblem(''); setAudience(a); save(AUDIENCE_KEY, a) }
   const list = useFriends(s => s.friends)
   useList(blocked)
   // Someone blocked hears nothing, also when still on the list.
@@ -121,7 +121,7 @@ export function PostPanel({ recording, onDone, onError, failed, initial, isDraft
     try {
       const kept = clip.current
       // Trying again after some people got it: the same clip, only to the others.
-      const c = kept?.delivered.size && kept.sender === me() ? kept : new FriendsClip(title.trim(), recording.blob, recording.duration, me(), friends)
+      const c = kept?.delivered.size && !kept.onlyMe && kept.sender === me() ? kept : new FriendsClip(title.trim(), recording.blob, recording.duration, me(), friends)
       c.keepOnly(friends)
       clip.current = c
       setReached(c.delivered.size)
@@ -136,6 +136,26 @@ export function PostPanel({ recording, onDone, onError, failed, initial, isDraft
       const names = missed.slice(0, 3).map(firstName).join(', ')
       setProblem(`${c.delivered.size} of ${c.friends.length} got it. Not yet: ${names}${missed.length > 3 ? ` and ${missed.length - 3} more` : ''}.`)
     } catch (e) { setProblem(e instanceof SendError ? e.message : "Couldn't send it. Try again.") }
+    setSending(false)
+  }
+
+  const forMe = async () => {
+    if (busy) return
+    sidePlayer.pause()
+    setProblem('')
+    setSending(true)
+    try {
+      const kept = clip.current
+      // Trying again: the same clip, so its audio isn't uploaded twice.
+      const c = kept?.onlyMe && kept.sender === me() ? kept : new FriendsClip('', recording.blob, recording.duration, me(), [], true)
+      c.title = title.trim()
+      clip.current = c
+      await shareWithFriends(c, () => {})
+      haptic(15)
+      toast("Saved for you. It's on Home, under Follow.", 'success')
+      done()
+      return
+    } catch (e) { setProblem(e instanceof SendError ? e.message : "Couldn't save it. Try again.") }
     setSending(false)
   }
 
@@ -190,6 +210,7 @@ export function PostPanel({ recording, onDone, onError, failed, initial, isDraft
           <Choice on={audience === 'friends'} icon={Lock} title="Friends" disabled={busy} onClick={() => { choose('friends'); if (!friends.length) openSheet({ type: 'friends' }) }}>
             {!friends.length ? 'Only people you pick. You have none yet.' : friends.length === 1 ? `Only ${firstName(friends[0])}.` : `Only the ${friends.length} people you picked.`}
           </Choice>
+          <Choice on={audience === 'me'} icon={User} title="Only me" disabled={busy || partly} onClick={() => choose('me')}>On your Home, under Follow. Nobody else can hear it.</Choice>
         </div>
       )}
       {audience === 'everyone' && <>
@@ -224,7 +245,12 @@ export function PostPanel({ recording, onDone, onError, failed, initial, isDraft
         {problem ? <p role="alert" className="center" style={{ color: 'var(--danger)', fontSize: 14 }}>{problem}</p>
           : signerApp && friends.length > 1 && <p className="dim center" style={{ fontSize: 14 }}>Your signer app may ask you once for each friend.</p>}
       </>}
-      {audience === 'friends' ? (
+      {audience === 'me' && problem && <p role="alert" className="center" style={{ color: 'var(--danger)', fontSize: 14 }}>{problem}</p>}
+      {audience === 'me' ? (
+        <button type="button" className="btn signal press" disabled={busy} onClick={() => void forMe()}>
+          {sending ? <><span className="spin" /> Saving…</> : <><Lock size={17} strokeWidth={2.4} /> {problem ? 'Try again' : 'Save for only me'}</>}
+        </button>
+      ) : audience === 'friends' ? (
         <button type="button" className="btn signal press" disabled={busy} onClick={() => (friends.length ? void toFriends() : openSheet({ type: 'friends' }))}>
           {sending ? <><span className="spin" /> {reached ? `Sent to ${reached} of ${clip.current?.friends.length ?? friends.length}` : 'Sending…'}</>
             : !friends.length ? 'Choose friends' : <><Lock size={17} strokeWidth={2.4} /> {partly ? 'Try again' : friends.length === 1 ? `Send to ${firstName(friends[0])}` : `Send to ${friends.length} friends`}</>}
@@ -241,7 +267,7 @@ export function PostPanel({ recording, onDone, onError, failed, initial, isDraft
   )
 }
 
-/** One of the two answers to "Who can hear this?". */
+/** One of the answers to "Who can hear this?". */
 function Choice({ on, icon: Icon, title, disabled, onClick, children }: { on: boolean; icon: LucideIcon; title: string; disabled: boolean; onClick: () => void; children: ReactNode }) {
   return (
     <button type="button" role="radio" aria-checked={on} className={cx('choice press', on && 'on')} disabled={disabled} onClick={onClick}>

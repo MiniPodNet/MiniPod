@@ -129,12 +129,24 @@ final class FeedViewModel: ObservableObject {
 
     /// Hides clips the listener filtered out (topic, language, time). Hidden clips stay loaded
     /// and auto-advance skips them. Set by the Listen screen.
-    var clipFilter: ((AudioPost) -> Bool)?
+    private var clipFilter = MPClipFilters()
+
+    /// Looking further back for clips that match the filters.
+    @Published private(set) var isLooking = false
+
+    @MainActor
+    func setFilters(_ filters: MPClipFilters) {
+        guard filters != clipFilter else { return }
+        clipFilter = filters
+        resetDig()
+        objectWillChange.send()
+        digIfFew()
+    }
 
     func isVisible(_ post: AudioPost) -> Bool {
         // Topics and languages are for public clips; a friend's clip always shows.
         !hiddenIds.contains(post.id)
-            && (post.isFriendsOnly || !MPDeletedClips.contains(post.id) && !MPReportedClips.contains(post.id) && (clipFilter?(post) ?? true))
+            && (post.isFriendsOnly || !MPDeletedClips.contains(post.id) && !MPReportedClips.contains(post.id) && clipFilter.matches(post))
     }
 
     /// "Not interested": gone for this session.
@@ -164,7 +176,7 @@ final class FeedViewModel: ObservableObject {
 
     /// Where the next page starts: the oldest public clip that came with the feed.
     private func oldestLoaded() -> Int? {
-        Self.publicOnly(posts).filter { !onTop.contains($0.id) }.map(\.timestamp).min()
+        Self.publicOnly(posts).filter { !onTop.contains($0.id) && !dug.contains($0.id) }.map(\.timestamp).min()
     }
 
     /// The feed starts on the newest clip not heard yet. Clips above it that won't play (heard, or
@@ -485,6 +497,7 @@ final class FeedViewModel: ObservableObject {
         defer {
             firstFetch = nil
             placeFriendClips()
+            digIfFew()
             // Slow relays answer a moment later. While nobody has started a clip, what they found goes
             // straight in, once, rather than waiting behind "N new" above an older clip.
             Task { @MainActor [weak self] in
@@ -683,6 +696,8 @@ final class FeedViewModel: ObservableObject {
         failedPostIDs.removeAll()
         placed.removeAll()
         onTop.removeAll()
+        dug.removeAll()
+        resetDig()
         playbackTask?.cancel()
         currentPlaybackPostId = nil
         feedSource.stopPendingUpdates()
@@ -691,6 +706,7 @@ final class FeedViewModel: ObservableObject {
 
     @MainActor
     func loadNextPage() async {
+        if clipFilter != MPClipFilters() { await dig(); return }
         guard hasMore, !isLoadingMore, let until = oldestTimestamp else { return }
         isLoadingMore = true
         status = .loadingMore
@@ -718,6 +734,10 @@ final class FeedViewModel: ObservableObject {
             let existing = Set(posts.map { $0.id })
             let newPosts = more.filter { !existing.contains($0.id) }
             posts.append(contentsOf: newPosts)
+            if !dug.isEmpty {
+                dug.subtract(more.map(\.id))
+                reorderPosts()
+            }
             oldestTimestamp = oldestLoaded()
             if pendingPlaybackContinuationAfterPageLoad {
                 if isPlayerOnCurrentFeedPost(), let next = nextPlayableIndex(after: currentIndex) {
@@ -736,6 +756,87 @@ final class FeedViewModel: ObservableObject {
         }
         status = .loaded
         placeFriendClips()
+    }
+
+    // MARK: - Finding clips that match the filters
+    // The clips on screen are only the newest few, and a topic may have none among them. So with a
+    // filter on, the chosen feeds are read further back, heard clips included, and what matches is added.
+
+    private static let enoughMatches = 10
+    /// Clips found this way. They can be much older than the feed's pages, so paging ignores them.
+    private var dug: Set<String> = []
+    private var digs = 0
+    private var digCursor: Int?
+    private var digDone = false
+
+    @MainActor
+    private func resetDig() {
+        digs += 1
+        digCursor = nil
+        digDone = false
+        if isLooking { isLooking = false }
+    }
+
+    @MainActor
+    private func digIfFew() {
+        guard clipFilter != MPClipFilters(), posts.filter(isVisible).count < Self.enoughMatches else { return }
+        Task { await dig() }
+    }
+
+    @MainActor
+    private func dig() async {
+        if digDone || isLooking { return }
+        // The feed itself is still on its way; it looks for more when it's there.
+        switch status { case .idle, .loading: return; default: break }
+        let mine = digs
+        isLooking = true
+        var added = 0, empty = 0
+        for _ in 0..<6 where added < Self.enoughMatches && !digDone {
+            let blocked = blockList.blockedPubkeys
+            let got = await feedSource.fetchPosts(selection: selection, limit: 100, until: digCursor)
+            guard mine == digs else { return }
+            guard let oldest = got.map(\.timestamp).min() else {
+                // One empty page can be a timeout.
+                empty += 1
+                if empty < 2 { continue }
+                digDone = relayPool.connectedCount > 0
+                break
+            }
+            empty = 0
+            digCursor = oldest - 1
+            if let window = clipFilter.range.seconds, oldest < Int(Date().timeIntervalSince1970) - window { digDone = true }
+            let known = Set(posts.map(\.id))
+            var seen = Set<String>()
+            let fresh = got.filter { !known.contains($0.id) && !blocked.contains($0.pubkey) && isVisible($0) && seen.insert($0.id).inserted }
+            guard !fresh.isEmpty else { continue }
+            added += fresh.count
+            dug.formUnion(fresh.map(\.id))
+            posts.append(contentsOf: fresh)
+            reorderPosts()
+            // The filters had hidden the current clip and left nothing: the first match takes its place.
+            if let current = currentPost, !isVisible(current), let index = posts.firstIndex(where: isVisible) {
+                if audioPlayer.isFeedPlayback, audioPlayer.state == .playing {
+                    play(at: index)
+                } else {
+                    // The old clip's position doesn't show on the new card.
+                    if audioPlayer.isFeedPlayback { audioPlayer.stop() }
+                    currentIndex = index
+                }
+            }
+            Task { await loadProfilesForPosts(fresh) }
+            Task { await loadEngagementForPosts(withIds: fresh.map(\.id)) }
+        }
+        isLooking = false
+        guard pendingPlaybackContinuationAfterPageLoad else { return }
+        if isPlayerOnCurrentFeedPost(), let next = nextPlayableIndex(after: currentIndex) {
+            currentIndex = next
+            playCurrentPost()
+        } else if isPlayerOnCurrentFeedPost(), !digDone, continuationPages < 8 {
+            continuationPages += 1
+            Task { await dig() }
+        } else {
+            pendingPlaybackContinuationAfterPageLoad = false
+        }
     }
 
     // MARK: - Selection Management
@@ -791,6 +892,8 @@ final class FeedViewModel: ObservableObject {
         failedPostIDs.removeAll()
         placed.removeAll()
         onTop.removeAll()
+        dug.removeAll()
+        resetDig()
         playbackTask?.cancel()
         currentPlaybackPostId = nil
         feedSource.stopPendingUpdates()
@@ -937,8 +1040,37 @@ final class FeedViewModel: ObservableObject {
     @MainActor
     func showFriendClips(_ clips: [AudioPost]) {
         guard clips != friendClips else { return }
+        // Your own clip leaves the list only when you delete it, here or on another device. Sent again to
+        // a friend who missed it, it's still there: the new copy has the same second.
+        let gone = Set((friendClips + posts.filter(\.isFriendsOnly)).filter { $0.isMine(keyManager.publicKeyHex) && !$0.stays(in: clips) }.map(\.id))
         friendClips = clips
+        if !gone.isEmpty { dropClips(gone) }
         placeFriendClips()
+    }
+
+    /// A newer copy of the Friends clip that's current: one card is enough.
+    private func isCurrentCopy(_ post: AudioPost) -> Bool {
+        guard let current = currentPost, current.isFriendsOnly else { return false }
+        return post.stays(in: [current])
+    }
+
+    /// Deleted clips leave at once, even the playing one: the next clip takes its place.
+    @MainActor
+    private func dropClips(_ gone: Set<String>) {
+        guard posts.contains(where: { gone.contains($0.id) }) else { return }
+        let current = currentPost, wasCurrent = current.map { gone.contains($0.id) } ?? false
+        let stays = { (post: AudioPost) in !gone.contains(post.id) && self.isVisible(post) }
+        let next = wasCurrent ? posts.dropFirst(currentIndex + 1).first(where: stays) ?? posts.prefix(currentIndex).last(where: stays) : current
+        let wasPlaying = wasCurrent && audioPlayer.state == .playing
+        if wasCurrent {
+            playbackTask?.cancel()
+            playbackGeneration += 1
+            currentPlaybackPostId = nil
+            audioPlayer.stop()
+        }
+        posts.removeAll { gone.contains($0.id) }
+        currentIndex = posts.firstIndex { $0.id == next?.id } ?? 0
+        if posts.isEmpty { status = .empty } else if wasPlaying, next != nil { play(at: currentIndex) }
     }
 
     /// Opens a friend's clip on this phone, downloading it first if needed.
@@ -997,7 +1129,7 @@ final class FeedViewModel: ObservableObject {
         let waiting = untouched ? [] : Set(newFriendClips.map(\.id))
         // Older than the public clips loaded so far: they come with those pages.
         let oldest = hasMore ? oldestTimestamp ?? 0 : 0
-        let added = wanted.filter { !shown.contains($0.id) && !waiting.contains($0.id) && $0.timestamp >= oldest }
+        let added = wanted.filter { !shown.contains($0.id) && !waiting.contains($0.id) && $0.timestamp >= oldest && !isCurrentCopy($0) }
         let currentId = currentPost?.id
         var merged = posts.compactMap { post -> AudioPost? in
             guard post.isFriendsOnly else { return post }
@@ -1228,7 +1360,7 @@ final class FeedViewModel: ObservableObject {
             return
         }
 
-        guard hasMore else { return }
+        guard clipFilter == MPClipFilters() ? hasMore : !digDone else { return }
         pendingPlaybackContinuationAfterPageLoad = true
         guard !isLoadingMore else { return }
         Task { @MainActor in
@@ -1253,7 +1385,7 @@ final class FeedViewModel: ObservableObject {
             return
         }
 
-        guard hasMore else { return }
+        guard clipFilter == MPClipFilters() ? hasMore : !digDone else { return }
         pendingPlaybackContinuationAfterPageLoad = true
         guard !isLoadingMore else { return }
         Task { @MainActor in

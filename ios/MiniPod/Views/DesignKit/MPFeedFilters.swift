@@ -47,11 +47,11 @@ struct MPClipFilters: Equatable {
         "Basketball": ["basketball", "nba"],
         "Running": ["running", "marathon", "run"],
         "Boxing": ["boxing", "ufc", "mma"],
-        "Science": ["science", "research", "physics", "chemistry", "biology", "geology", "math", "materials", "engineering"],
+        "Science": ["science", "research", "physics", "chemistry", "biology", "geology", "math", "materials", "engineering", "electricity", "metals", "measurement"],
         "Nature": ["nature", "wildlife", "climate", "weather", "ocean", "water", "volcanoes", "agriculture", "farming"],
         "Space": ["space", "nasa", "astronomy"],
         "Health": ["health", "medicine", "fitness", "wellness"],
-        "Tech": ["tech", "technology", "software", "computing", "internet", "networks", "semiconductors", "cryptography", "nostr"],
+        "Tech": ["tech", "technology", "software", "computing", "internet", "networks", "semiconductors", "cryptography", "nostr", "security", "gps", "unicode"],
         "AI": ["ai", "llm", "chatgpt", "claude"],
         "Phones": ["phone", "phones", "iphone", "android"],
         "Bitcoin": ["bitcoin", "btc", "lightning", "sats"],
@@ -59,18 +59,18 @@ struct MPClipFilters: Equatable {
         "Production": ["production", "producer", "beats", "mixing"],
         "Hip-hop": ["hiphop", "hip-hop", "rap"],
         "Classical": ["classical", "orchestra", "piano"],
-        "Culture": ["culture", "art", "film"],
+        "Culture": ["culture", "art", "film", "architecture", "craft", "chess"],
         "Food": ["food", "cooking", "recipe", "coffee", "cheese"],
-        "Travel": ["travel", "trip", "aviation", "passports"],
+        "Travel": ["travel", "trip", "aviation", "passports", "maps", "navigation", "rail", "transport"],
         "Books": ["books", "book", "reading"],
         "Faith": ["faith", "quran", "bible", "prayer", "religion"],
         "Islam": ["islam", "quran", "muslim", "ramadan"],
         "Christianity": ["christian", "christianity", "bible", "church"],
-        "Business": ["business", "economy", "economics", "markets", "finance", "trade", "retail", "shipping", "logistics"],
+        "Business": ["business", "economy", "economics", "markets", "finance", "trade", "retail", "shipping", "logistics", "manufacturing", "pricing", "property", "smallbusiness", "franchising", "cashflow"],
         "History": ["history", "ancient", "historical", "archaeology"],
-        "Learning": ["learn", "learning", "education", "explainer"],
+        "Learning": ["learn", "learning", "education", "explainer", "productivity", "careers", "personaldevelopment", "psychology", "habits"],
         "Languages": ["language", "languages", "linguistics", "writing", "arabic"],
-        "Explainers": ["explainer", "minipicks", "explained"]
+        "Explainers": ["explainer", "explained"]
     ]
 
     /// The most spoken languages first; "More…" opens the rest, roughly by number of speakers.

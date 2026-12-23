@@ -109,6 +109,8 @@ class PrivateChatStore(
     /** Voice notes from invite links, kept only on this phone (the inbox never has them). */
     data class LinkNote(val id: String, val from: String, val to: String, val at: Long, val note: net.minipod.android.core.InviteLink.Note)
     private var linkNotes = emptyList<LinkNote>()
+    /** Your clips you deleted, by clip id: relays may still have the sealed note. */
+    private var deletedClips = emptySet<String>()
 
     fun configure(pubkey: String) {
         if (pubkey == myPubkey) return
@@ -184,14 +186,37 @@ class PrivateChatStore(
         return if (clip == null) "a clip for friends" else clip.title ?: "Voice note"
     }
 
+    /** Your own clip that went to nobody else. */
+    fun isOnlyMe(m: Nip17.Message) = m.sender == myPubkey && m.clipId != null && m.friendCount == 0
+
+    /** Sends the clip to everyone still waiting for it, and keeps your own copy. One for only you is just kept. */
     suspend fun sendToFriends(clip: PrivateMessageService.FriendsClip, file: File, signer: PrivateSigner, progress: (Int) -> Unit) {
         if (signer.publicKeyHex != myPubkey) throw PrivateMessageService.SendError.UploadFailed
-        val message = service.sendToFriends(clip, { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { file.readBytes() } }, signer, progress)
+        val audio = suspend { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { file.readBytes() } }
+        val message = if (clip.onlyMe) service.keepForMe(clip, audio, signer) else service.sendToFriends(clip, audio, signer, progress)
         if (signer.publicKeyHex != myPubkey) return
         runCatching { file.copyTo(localFile(message.id), overwrite = true) }
         messages = listOf(message) + messages
         heard = heard + message.id
         persist()
+    }
+
+    /**
+     * Deletes one of your Friends or Only me clips from your devices and the servers. Throws, with nothing deleted, when no relay took it.
+     * Returns whether the servers confirmed its file is gone too.
+     */
+    suspend fun deleteOwnClip(m: Nip17.Message, signer: PrivateSigner): Boolean {
+        val clipId = m.clipId
+        if (signer.publicKeyHex != myPubkey || m.sender != myPubkey || clipId == null) throw PrivateMessageService.SendError.UploadFailed
+        val clean = service.deleteClip(m, signer)
+        if (signer.publicKeyHex != myPubkey) return clean
+        deletedClips = deletedClips + clipId
+        val copies = messages.filter { it.sender == myPubkey && it.clipId == clipId }.map { it.id }.toSet() + m.id
+        messages = messages.filter { it.id !in copies }
+        saved = saved - copies
+        copies.forEach { localFile(it).delete() }
+        persist()
+        return clean
     }
 
     // ── Groups ──
@@ -460,6 +485,10 @@ class PrivateChatStore(
         val rumors = unsorted.sortedBy { it.created_at }
         val byId = messages.associateBy { it.id }.toMutableMap()
         for (m in rumors.mapNotNull { Nip17.parse(it) } + legacy) byId[m.id] = m
+        // Only your own word deletes a clip, and only one of yours.
+        val deletions = rumors.filter { it.pubkey == myPubkey }.mapNotNull { Nip17.deletedClip(it) }
+        if (!deletedClips.containsAll(deletions)) { deletedClips = deletedClips + deletions; persist() }
+        for (m in byId.values.filter { it.sender == myPubkey && it.clipId in deletedClips }) { byId.remove(m.id); localFile(m.id).delete() }
         messages = byId.values.sortedByDescending { it.createdAt }
 
         val newHearts = hearts.toMutableMap()
@@ -780,7 +809,8 @@ class PrivateChatStore(
         val mutedGroups: List<String> = emptyList(), val localGroups: Map<String, LocalGroup> = emptyMap(),
         val mutedPeers: List<String> = emptyList(),
         val marmotGroups: Map<String, String> = emptyMap(),
-        val doneJoins: List<String> = emptyList(), val asked: Map<String, Asked> = emptyMap(), val linkNotes: List<LinkNote> = emptyList()
+        val doneJoins: List<String> = emptyList(), val asked: Map<String, Asked> = emptyMap(), val linkNotes: List<LinkNote> = emptyList(),
+        val deletedClips: List<String> = emptyList()
     )
 
     private fun load() {
@@ -792,6 +822,7 @@ class PrivateChatStore(
         mutedPeers = s.mutedPeers.orEmpty().toSet()
         marmotGroups = s.marmotGroups.orEmpty()
         doneJoins = s.doneJoins.orEmpty().toSet(); asked = s.asked.orEmpty(); linkNotes = s.linkNotes.orEmpty()
+        deletedClips = s.deletedClips.orEmpty().toSet()
         messages = (messages.filter { !it.fromInvite } + linkNotes.map(::linkMessage)).sortedByDescending { it.createdAt }
     }
 
@@ -820,7 +851,7 @@ class PrivateChatStore(
         if (myPubkey.isEmpty()) return
         val s = Stored(accepted.toList(), saved.toList(), heard.toList().takeLast(2000), onlyFollowState,
             acceptedGroups.toList(), leftGroups.toList(), mutedGroups.toList(), localGroups, mutedPeers.toList(), marmotGroups,
-            doneJoins.toList().takeLast(500), asked, linkNotes.takeLast(200))
+            doneJoins.toList().takeLast(500), asked, linkNotes.takeLast(200), deletedClips.toList())
         prefs.edit().putString(storageKey, gson.toJson(s)).apply()
     }
 }

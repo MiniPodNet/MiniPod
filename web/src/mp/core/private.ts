@@ -7,7 +7,7 @@ import { Relay } from 'nostr-tools/relay'
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils'
 import { isAllowedRelay, now, publicHttps, type NostrEvent } from './nostr'
 import { pool } from './relays'
-import { uploadPrivateNote } from './blossom'
+import { deletePrivateNote, uploadPrivateNote } from './blossom'
 import { bolt11AmountMsats } from '@/utils/bolt11'
 import { decrypt44, encrypt44, me, sign, signAs } from '../state/auth'
 import { SignerAway } from './nip46'
@@ -30,6 +30,10 @@ export const ZAP_TAG = 'minipod-zap'
  *  own note addressed only to them, so nobody sees who else got it. Other apps show it as a normal
  *  private voice note. In the sender's own copy a second value counts the friends. */
 export const CLIP_TAG = 'minipod-clip'
+/** In your own copy of a clip for Friends or only you: the one-time key its file was stored with, which can delete it. */
+export const FILE_KEY_TAG = 'minipod-file-key'
+/** Deletes your own clip, by its clip id, on every device of yours (sealed like the rest). */
+export const DELETE_KIND = 5
 /** On an answer, heart or zap: the Friends clip it's about. The sender's copy of the clip has another
  *  note id than the friend's, so the `e` tag alone would point to nothing there. */
 export const ABOUT_CLIP_TAG = 'minipod-about-clip'
@@ -73,6 +77,8 @@ export interface Message {
   clipId?: string
   title?: string
   friendCount?: number
+  /** Your own copy of a clip: the key its file was stored with, which can delete it. */
+  fileKey?: string
   /** The Friends clip this note answers. */
   aboutClip?: string
   /** A note shared again with people added to a group: who first said it. */
@@ -132,10 +138,18 @@ export function parse(r: Rumor): Message | null {
   const d = Number(value(r.tags, 'duration'))
   const clipId = clipIdOf(r), count = Number(r.tags.find(t => t[0] === CLIP_TAG && t.length > 2)?.[2])
   const clip = { clipId, title: value(r.tags, 'title')?.slice(0, 200), friendCount: clipId && Number.isInteger(count) ? count : undefined, aboutClip: value(r.tags, ABOUT_CLIP_TAG) }
+  const fileKey = clip.friendCount !== undefined && /^[0-9a-f]{64}$/.test(value(r.tags, FILE_KEY_TAG) ?? '') ? { fileKey: value(r.tags, FILE_KEY_TAG) } : {}
   // Only inside a group, and never the sender themself (the phone apps share earlier notes this way).
   const from = value(r.tags, SHARED_FROM_TAG)
   const sharedFrom = common.groupId && from && /^[0-9a-f]{64}$/.test(from) && from !== r.pubkey ? from : undefined
-  return { ...common, ...clip, sharedFrom, file: { url, fallbacks: values(r.tags, 'fallback').slice(0, 4).map(u => publicHttps(u)).filter((u): u is string => !!u), mime: value(r.tags, 'file-type'), key, nonce, sha256: value(r.tags, 'x'), duration: Number.isFinite(d) && d > 0 ? d : undefined } }
+  return { ...common, ...clip, ...fileKey, sharedFrom, file: { url, fallbacks: values(r.tags, 'fallback').slice(0, 4).map(u => publicHttps(u)).filter((u): u is string => !!u), mime: value(r.tags, 'file-type'), key, nonce, sha256: value(r.tags, 'x'), duration: Number.isFinite(d) && d > 0 ? d : undefined } }
+}
+
+/** You deleted one of your clips: the note every device of yours reads. */
+export interface Deletion { sender: string; clipId: string }
+export function parseDeletion(r: Rumor): Deletion | null {
+  const clipId = r.kind === DELETE_KIND ? clipIdOf(r) : undefined
+  return clipId ? { sender: r.pubkey, clipId } : null
 }
 
 const lastE = (tags: string[][]) => [...tags].reverse().find(t => t.length > 1 && t[0] === 'e')?.[1]
@@ -291,7 +305,7 @@ export async function ownInbox(): Promise<string[]> {
 /** Everything in the user's inbox, opened and checked: notes, hearts and zaps. Wraps are back-dated,
  *  so the search starts two days early. `arrived` gets the notes of each relay as it answers. Null when no
  *  relay answered, so the caller asks for the same period again. */
-export interface Inbox { messages: Message[]; reactions: Reaction[]; zaps: ChatZap[] }
+export interface Inbox { messages: Message[]; reactions: Reaction[]; zaps: ChatZap[]; deletions: Deletion[] }
 /** Wraps already opened on this page. Each check gets the last two days again; opening them again costs
  *  battery, and with a signer app two requests each. */
 const openedWraps = new Map<string, Rumor>()
@@ -300,8 +314,8 @@ export async function fetchMessages(since: number | undefined, arrived: (soFar: 
   const relays = await ownInbox()
   const filter: Record<string, unknown> = { kinds: [WRAP_KIND], '#p': [mine], limit: 500 }
   if (since) filter.since = since - 2 * 24 * 60 * 60
-  const out = new Map<string, Message>(), reactions = new Map<string, Reaction>(), zaps = new Map<string, ChatZap>()
-  const soFar = (): Inbox => ({ messages: [...out.values()], reactions: [...reactions.values()].sort((a, b) => a.createdAt - b.createdAt), zaps: [...zaps.values()] })
+  const out = new Map<string, Message>(), reactions = new Map<string, Reaction>(), zaps = new Map<string, ChatZap>(), deletions = new Map<string, Deletion>()
+  const soFar = (): Inbox => ({ messages: [...out.values()], reactions: [...reactions.values()].sort((a, b) => a.createdAt - b.createdAt), zaps: [...zaps.values()], deletions: [...deletions.values()] })
   const opened = new Set<string>() // wraps, so each is decrypted once
   let noAnswer = 0 // requests in a row a signer app left unanswered
   let unopened = 0 // notes the signer didn't open: the check isn't complete until it has
@@ -323,6 +337,8 @@ export async function fetchMessages(since: number | undefined, arrived: (soFar: 
     if (reaction) reactions.set(reaction.id, reaction)
     const zap = parseZap(rumor)
     if (zap) zaps.set(zap.id, zap)
+    const deletion = parseDeletion(rumor)
+    if (deletion) deletions.set(deletion.sender + deletion.clipId, deletion)
   }
   // One at a time: a signer app may have to open each one.
   let work = Promise.resolve()
@@ -407,11 +423,11 @@ async function loadFrom(url: string, file: FileRef): Promise<Blob> {
 export class SendError extends Error {}
 
 /** Encrypts, then uploads. The servers only ever see scrambled bytes. */
-async function encryptAndUpload(audio: Blob, duration: number, mine: string): Promise<{ url: string; tags: string[][] }> {
+async function encryptAndUpload(audio: Blob, duration: number, mine: string, fileKey?: Uint8Array): Promise<{ url: string; tags: string[][] }> {
   const plain = new Uint8Array(await audio.arrayBuffer())
   const key = crypto.getRandomValues(new Uint8Array(32)), nonce = crypto.getRandomValues(new Uint8Array(12))
   const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce as BufferSource }, await aesKey(key, 'encrypt'), plain as BufferSource))
-  const urls = await uploadPrivateNote(new Blob([data], { type: 'application/octet-stream' }), signAs(mine)).catch(() => [])
+  const urls = await uploadPrivateNote(new Blob([data], { type: 'application/octet-stream' }), signAs(mine), fileKey).catch(() => [])
   if (!urls.length) throw new SendError("The voice note couldn't be uploaded. Check your connection and try again.")
   return { url: urls[0], tags: [
     ['file-type', (audio.type || 'audio/mp4').split(';')[0]], ['encryption-algorithm', 'aes-gcm'],
@@ -468,8 +484,9 @@ export class FriendsClip {
   id = crypto.randomUUID().toLowerCase()
   createdAt = now()
   delivered = new Set<string>()
-  file?: { url: string; tags: string[][] }
-  constructor(public title: string, public audio: Blob, public duration: number, public sender: string, public friends: string[]) {}
+  file?: { url: string; tags: string[][]; fileKey: string }
+  /** `onlyMe`: nobody else gets it, whatever the friends list says. */
+  constructor(public title: string, public audio: Blob, public duration: number, public sender: string, public friends: string[], readonly onlyMe = false) {}
   get waiting() { return this.friends.filter(p => !this.delivered.has(p)) }
   /** Someone taken off the list before they got the clip no longer gets it. */
   keepOnly(people: string[]) { this.friends = this.friends.filter(p => this.delivered.has(p) || people.includes(p)) }
@@ -479,10 +496,8 @@ export class FriendsClip {
  *  the user. Returns that copy; `clip.waiting` holds anyone it didn't reach. */
 export async function sendToFriends(clip: FriendsClip, progress: (sent: number) => void): Promise<Message> {
   const mine = me()
-  if (mine !== clip.sender || !clip.friends.length) throw new SendError('Choose someone to send the clip to.')
-  const file = clip.file ??= await encryptAndUpload(clip.audio, clip.duration, mine)
-  const rumor = (person: string, tag: string[]) =>
-    makeRumor(mine, FILE_KIND, [['p', person], ...file.tags, tag, ...(clip.title ? [['title', clip.title]] : [])], file.url, clip.createdAt)
+  if (clip.onlyMe || mine !== clip.sender || !clip.friends.length) throw new SendError('Choose someone to send the clip to.')
+  const rumor = await clipRumors(clip)
   const waiting = clip.waiting
   for (let i = 0; i < waiting.length; i += 4) {
     await Promise.all(waiting.slice(i, i + 4).map(async person => {
@@ -501,6 +516,45 @@ export async function sendToFriends(clip: FriendsClip, progress: (sent: number) 
     await publishTo(await ownInbox(), wrap)
   } catch { /* friends have it; only this account's other devices miss it */ }
   return parse(own)!
+}
+
+/** Encrypts and uploads the clip once, then makes the private note for one person. */
+async function clipRumors(clip: FriendsClip) {
+  // The key the file is stored with goes only in your own sealed copy, so any device of yours can
+  // delete the file. Friends are never given it.
+  if (!clip.file) {
+    const fileKey = generateSecretKey()
+    clip.file = { ...await encryptAndUpload(clip.audio, clip.duration, clip.sender, fileKey), fileKey: bytesToHex(fileKey) }
+  }
+  const file = clip.file
+  return (person: string, tag: string[]) =>
+    makeRumor(clip.sender, FILE_KIND, [['p', person], ...file.tags, tag, ...(clip.title ? [['title', clip.title]] : []), ...(person === clip.sender ? [[FILE_KEY_TAG, file.fileKey]] : [])], file.url, clip.createdAt)
+}
+
+/** Keeps a clip for this account alone: the same copy as above, with no friends counted. It's the only
+ *  copy, so unlike there it must be stored before this says so. */
+export async function keepForMe(clip: FriendsClip): Promise<Message> {
+  const mine = me()
+  if (!clip.onlyMe || mine !== clip.sender) throw new SendError('The account changed, so nothing was saved.')
+  const own = (await clipRumors(clip))(mine, [CLIP_TAG, clip.id, '0'])
+  if (me() !== mine) throw new SendError('The account changed, so nothing was saved.')
+  const wrap = await giftWrap(own, mine)
+  noteSent()
+  if (!(await publishTo(await ownInbox(), wrap))) throw new SendError("It couldn't be saved. Check your connection and try again.")
+  return parse(own)!
+}
+
+/** Deletes your own clip: first a sealed note to yourself, so your other devices drop it too (until a
+ *  relay has that, nothing is deleted), then its file. Returns whether every stored copy is gone. */
+export async function deleteClip(m: Message): Promise<boolean> {
+  const mine = me()
+  if (!m.clipId || m.sender !== mine) throw new SendError('The account changed, so nothing was deleted.')
+  const wrap = await giftWrap(makeRumor(mine, DELETE_KIND, [['p', mine], ['e', m.id], ['k', String(FILE_KIND)], [CLIP_TAG, m.clipId]], ''), mine)
+  noteSent()
+  if (!await publishTo(await ownInbox(), wrap)) throw new SendError("It couldn't be deleted. Check your connection and try again.")
+  const urls = m.file ? [m.file.url, ...(m.file.fallbacks ?? [])] : []
+  if (!m.fileKey || !m.file?.sha256) return false // saved before clips kept this key
+  return await deletePrivateNote(m.file.sha256, hexToBytes(m.fileKey), urls).catch(() => 0) >= urls.length
 }
 
 // MARK: Sharing earlier group notes

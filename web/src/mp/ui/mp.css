@@ -438,7 +438,7 @@
 /* On Home, every clip but the playing one: a cassette case seen from the spine, stacked like on a
    shelf. Clear plastic around the card, which sits inside as the printed label, in its own colours,
    with everything it always has. Only a few pixels taller than the plain card. */
-.mp .rest.spinecase { position: relative; z-index: 0; margin: 0 12px 6px; padding: 3px 8px; border-radius: 3px;
+.mp .rest.spinecase { position: relative; z-index: 0; margin: 0 12px 14px; padding: 3px 8px; border-radius: 3px;
   background:
     linear-gradient(180deg, rgba(255,255,255,.34) 0, rgba(255,255,255,.10) 1.5px, rgba(255,255,255,.03) 4px, rgba(255,255,255,0) 50%, rgba(255,255,255,.04) calc(100% - 4px), rgba(255,255,255,.20) 100%),
     #09090a;

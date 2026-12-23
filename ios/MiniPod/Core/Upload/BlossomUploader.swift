@@ -182,21 +182,28 @@ final class BlossomUploader {
     }
 
     /// Deletes a private note's file with the one-time key it was stored with. Best effort: a server
-    /// that can't be reached keeps a scrambled file nobody has the key to.
-    static func deletePrivateNote(sha256: String, keyHex: String) async {
-        guard let bytes = try? NIP19.hexToBytes(keyHex), let key = try? secp256k1.Signing.PrivateKey(dataRepresentation: Data(bytes)) else { return }
+    /// that can't be reached keeps a scrambled file nobody has the key to. `stored`: where the file is,
+    /// asked as well as the usual servers. Returns how many servers said it's deleted.
+    @discardableResult
+    static func deletePrivateNote(sha256: String, keyHex: String, stored: [String] = []) async -> Int {
+        guard let bytes = try? NIP19.hexToBytes(keyHex), let key = try? secp256k1.Signing.PrivateKey(dataRepresentation: Data(bytes)) else { return 0 }
         let signer = LocalEventSigner(privateKeyBytes: bytes, publicKeyHex: NIP19.bytesToHex(key.publicKey.xonly.bytes))
-        guard let permission = try? await authorizationHeader(sha256: sha256, signer: signer, to: "delete") else { return }
-        await withTaskGroup(of: Void.self) { group in
-            for server in BlossomServers.privateNotes {
+        guard let permission = try? await authorizationHeader(sha256: sha256, signer: signer, to: "delete") else { return 0 }
+        let origins = stored.compactMap { URLSafety.publicHTTPS($0) }.compactMap { url in
+            url.host.map { "https://" + $0 + (url.port.map { ":\($0)" } ?? "") }
+        }
+        return await withTaskGroup(of: Bool.self) { group in
+            for server in Set(BlossomServers.privateNotes + origins) {
                 guard let url = URL(string: "\(server)/\(sha256)") else { continue }
                 group.addTask {
                     var request = URLRequest(url: url, timeoutInterval: 10)
                     request.httpMethod = "DELETE"
                     request.setValue(permission, forHTTPHeaderField: "Authorization")
-                    _ = try? await URLSession(configuration: .ephemeral).data(for: request)
+                    let answer = try? await URLSession(configuration: .ephemeral).data(for: request).1 as? HTTPURLResponse
+                    return answer.map { (200..<300).contains($0.statusCode) } ?? false
                 }
             }
+            return await group.reduce(0) { $0 + ($1 ? 1 : 0) }
         }
     }
 }

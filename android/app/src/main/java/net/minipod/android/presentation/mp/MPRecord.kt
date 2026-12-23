@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material.icons.outlined.PanTool
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.CheckCircle
@@ -127,10 +128,11 @@ fun MPRecordScreen(
     var language by remember { mutableStateOf(MPLanguage.spoken) }
     val gate = rememberMicGate { toasts.show("Allow the microphone to record", ToastType.Error) }
 
-    // "everyone" or "friends": the last choice, or empty until the first one, so a first clip is
+    // "everyone", "friends" or "me": the last choice, or empty until the first one, so a first clip is
     // never public by accident.
     var audience by remember { mutableStateOf(MPStore.prefs.getString("mp.speakAudience", "").orEmpty()) }
-    fun choose(value: String) { audience = value; MPStore.prefs.edit().putString("mp.speakAudience", value).apply() }
+    var friendsProblem by remember { mutableStateOf<String?>(null) }
+    fun choose(value: String) { if (value != audience) friendsProblem = null; audience = value; MPStore.prefs.edit().putString("mp.speakAudience", value).apply() }
     // Someone blocked hears nothing, also when still on the list.
     val friends = friendList.friends - privateArea.blocked
     val scope = rememberCoroutineScope()
@@ -139,7 +141,6 @@ fun MPRecordScreen(
     var friendsClip by remember { mutableStateOf<FriendsClip?>(null) }
     var sendingToFriends by remember { mutableStateOf(false) }
     var reached by remember { mutableStateOf(0) }
-    var friendsProblem by remember { mutableStateOf<String?>(null) }
     // Part of the clip is already with friends: finish or delete it, don't switch.
     val partlySent = friendsClip?.takeIf { reached > 0 }
 
@@ -199,6 +200,33 @@ fun MPRecordScreen(
                     is java.io.IOException -> "Couldn't send it. Check your connection and try again."
                     else -> e.message ?: "Couldn't send it. Try again."
                 }
+            } finally { sendingToFriends = false }
+        }
+    }
+    fun keepForMe() {
+        val file = state.recordedFile ?: return
+        if (sendingToFriends) return
+        preview.stop()
+        friendsProblem = null
+        reached = 0
+        sendingToFriends = true
+        val title = state.title.trim()
+        val seconds = maxOf(1, state.finalDurationSeconds)
+        scope.launch {
+            try {
+                val signer = privateArea.signer() ?: throw IllegalStateException("Sign in to save this clip.")
+                // Trying again: the same clip, so its audio isn't uploaded twice.
+                val clip = friendsClip?.takeIf { it.onlyMe && it.sender == signer.publicKeyHex }?.also { it.title = title }
+                    ?: FriendsClip(title, mpMimeType(file), seconds, signer.publicKeyHex, emptyList(), onlyMe = true)
+                friendsClip = clip
+                privateArea.store.sendToFriends(clip, file, signer) {}
+                if (friendsClip !== clip) return@launch
+                haptics.medium()
+                toasts.show("Saved for you. It's on Home, under Follow.", ToastType.Success)
+                reset()
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+                friendsProblem = if (e is java.io.FileNotFoundException) "This recording isn't on your phone any more. Record it again."
+                    else "Couldn't save it. Check your connection and try again."
             } finally { sendingToFriends = false }
         }
     }
@@ -337,6 +365,9 @@ fun MPRecordScreen(
                         else -> "Only the ${friends.size} people you picked."
                     }, enabled = !sending
                 ) { haptics.light(); choose("friends"); if (friends.isEmpty()) onFriends() }
+                AudienceChoice(audience == "me", Icons.Outlined.Person, "Only me", "On your Home, under Follow. Nobody else can hear it.", enabled = !sending && partlySent == null) {
+                    haptics.light(); choose("me")
+                }
                 if (audience == "everyone") {
                     // Hashtags decide which topics the clip shows under. Closed, it's one row.
                     Column(Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -387,22 +418,27 @@ fun MPRecordScreen(
                     note?.let {
                         Text(it, fontSize = 14.sp, color = if (friendsProblem != null) palette.destructive else palette.secondaryText, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                     }
+                } else if (audience == "me") friendsProblem?.let {
+                    Text(it, fontSize = 14.sp, color = palette.destructive, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                 }
                 MPPrimaryButton(
                     when {
+                        sendingToFriends && audience == "me" -> "Saving…"
                         sendingToFriends -> if (reached == 0) "Sending…" else "Sent to $reached of ${friendsClip?.friends?.size ?: friends.size}"
                         publishing -> if (state.uploadProgress > 0f && state.uploadProgress < 1f) "Uploading ${(state.uploadProgress * 100).toInt()}%" else "Posting…"
                         audience == "everyone" -> "Post for everyone"
+                        audience == "me" -> if (friendsProblem == null) "Save for only me" else "Try again"
                         audience != "friends" -> "Choose who can hear it"
                         friends.isEmpty() -> "Choose friends"
                         partlySent != null -> "Try again"
                         friends.size == 1 -> "Send to ${privateArea.store.firstName(friends[0])}"
                         else -> "Send to ${friends.size} friends"
                     }, enabled = audience.isNotEmpty(), busy = sending, signal = true,
-                    icon = Icons.Outlined.Lock.takeIf { audience == "friends" && friends.isNotEmpty() }
+                    icon = Icons.Outlined.Lock.takeIf { audience == "me" || audience == "friends" && friends.isNotEmpty() }
                 ) {
                     when {
                         audience == "everyone" -> { addTyped(); preview.stop(); vm.publishPost(language = language) }
+                        audience == "me" -> keepForMe()
                         friends.isEmpty() -> onFriends()
                         else -> sendToFriends()
                     }
@@ -417,7 +453,7 @@ fun MPRecordScreen(
     }
 }
 
-/** One of the two answers to "Who can hear this?". */
+/** One of the answers to "Who can hear this?". */
 @Composable
 private fun AudienceChoice(on: Boolean, icon: ImageVector, title: String, detail: String, enabled: Boolean, onClick: () -> Unit) {
     val palette = LocalMPPalette.current

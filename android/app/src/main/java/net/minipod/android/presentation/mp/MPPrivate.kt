@@ -143,6 +143,7 @@ class MPPrivateArea(val store: PrivateChatStore, private val keyManager: KeyMana
     var replyTarget by mutableStateOf<Nip17.Message?>(null)
     /** The note being zapped (paid from the connected wallet, told only to the chat). */
     var zapTarget by mutableStateOf<Nip17.Message?>(null)
+    var deleteTarget by mutableStateOf<Nip17.Message?>(null)
     var sending by mutableStateOf(false)
     var loadingId by mutableStateOf<String?>(null)
     var showRequests by mutableStateOf(false)
@@ -980,7 +981,7 @@ fun mpPrivateActions(area: MPPrivateArea, m: Nip17.Message, scope: CoroutineScop
     val hearts = store.hearts[m.reactionKey]?.size ?: 0
     val liked = store.hasHeart(m)
     val saved = m.id in store.saved
-    return listOf(
+    val actions = listOf(
         MPAction("like", MPIcons.like, MPIcons.liked, hearts, liked, if (liked) "Remove heart" else "Heart") {
             // Your own Friends clip went to each friend apart, so there's nobody to tell.
             if (m.clipId != null && m.sender == store.myPubkey) toasts.show("Hearts from your friends show here", ToastType.Info)
@@ -997,6 +998,9 @@ fun mpPrivateActions(area: MPPrivateArea, m: Nip17.Message, scope: CoroutineScop
             toasts.show(if (saved) "Removed from saved" else "Saved on this phone only", ToastType.Success)
         }
     )
+    if (m.clipId == null || m.sender != store.myPubkey) return actions
+    // Nobody else can heart or zap a clip that's only yours.
+    return (if (store.isOnlyMe(m)) actions.filter { it.id == "save" } else actions) + MPAction("delete", Icons.Outlined.DeleteOutline, label = "Delete clip") { area.deleteTarget = m }
 }
 
 /** Reply, Heart, Save and Report for one note (hold a note to open it). */

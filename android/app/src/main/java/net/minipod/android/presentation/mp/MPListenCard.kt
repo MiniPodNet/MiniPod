@@ -65,11 +65,13 @@ sealed class MPAudience(val title: String, val icon: ImageVector, val isPublic: 
     data object Public : MPAudience("Public", Icons.Outlined.Public, true)
     data object Private : MPAudience("Private", MPPrivateIcon, false)
     class Group(name: String) : MPAudience(name, MPGroupIcon, false)
+    /** Your own clip, kept for yourself. */
+    data object OnlyMe : MPAudience("Only me", MPPrivateIcon, false)
     /** A clip for Friends; your own also say how many friends got it. */
     class Friends(count: Int) : MPAudience(if (count > 0) "Friends · $count" else "Friends", MPPrivateIcon, false)
 }
 
-val AudioPost.audience: MPAudience get() = friendsOnly?.let { MPAudience.Friends(it) } ?: MPAudience.Public
+val AudioPost.audience: MPAudience get() = if (isOnlyMe) MPAudience.OnlyMe else friendsOnly?.let { MPAudience.Friends(it) } ?: MPAudience.Public
 
 /**
  * The card. The clip that's playing is a cassette: a header panel, the cassette window, keys
@@ -331,7 +333,7 @@ private fun RestingCard(
                 Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp, color = palette.hiText, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     val meta = androidx.compose.ui.text.TextStyle(fontSize = 12.5.sp, color = palette.secondaryText)
-                    if (post.isFriendsOnly) Icon(Icons.Filled.Lock, "Friends only", tint = palette.signal, modifier = Modifier.size(11.dp))
+                    if (post.isFriendsOnly) Icon(Icons.Filled.Lock, if (post.isOnlyMe) "Only me" else "Friends only", tint = palette.signal, modifier = Modifier.size(11.dp))
                     if (post.replyToId != null) Text("Reply ·", style = meta, maxLines = 1)
                     Text(post.username, style = meta, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     Text("· " + post.relativeTimestamp, style = meta, maxLines = 1)

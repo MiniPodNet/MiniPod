@@ -37,7 +37,7 @@ struct MPRecordView: View {
     @State private var showHashtags = false
     @State private var language = MPLanguage.spoken
 
-    /// "everyone" or "friends": the last choice, or empty until the first one, so a first clip is
+    /// "everyone", "friends" or "me": the last choice, or empty until the first one, so a first clip is
     /// never public by accident.
     @AppStorage("mp.speakAudience") private var audience = ""
     /// The clip on its way to Friends, kept while someone hasn't got it yet.
@@ -271,6 +271,8 @@ struct MPRecordView: View {
                    detail: friends.isEmpty ? "Only people you pick. You have none yet."
                        : friends.count == 1 ? "Only \(privateChats.firstName(for: friends[0]))." : "Only the \(friends.count) people you picked.")
 
+            choice("me", icon: "person", title: "Only me", detail: "On your Home, under Follow. Nobody else can hear it.")
+
             if audience == "everyone" {
                 hashtagRow
                 languageRow
@@ -282,11 +284,11 @@ struct MPRecordView: View {
                 .buttonStyle(.plain)
             }
 
-            if audience == "friends" {
+            if audience == "friends" || audience == "me" {
                 if let friendsProblem {
                     Text(friendsProblem).font(.system(size: 14)).foregroundColor(Color(hex: 0xFF8A80))
                         .multilineTextAlignment(.center).frame(maxWidth: .infinity)
-                } else if usesSignerApp, friends.count > 1 {
+                } else if audience == "friends", usesSignerApp, friends.count > 1 {
                     Text("Your signer app may ask you once for each friend.")
                         .font(.system(size: 13.5)).foregroundColor(palette.secondaryText)
                         .multilineTextAlignment(.center).frame(maxWidth: .infinity)
@@ -296,7 +298,7 @@ struct MPRecordView: View {
             Button(action: primary) {
                 HStack(spacing: 9) {
                     if isSending { ProgressView().tint(palette.onSignal) }
-                    else if audience == "friends", !friends.isEmpty { Image(systemName: "lock.fill").font(.system(size: 14)) }
+                    else if audience == "me" || audience == "friends" && !friends.isEmpty { Image(systemName: "lock.fill").font(.system(size: 14)) }
                     Text(primaryTitle)
                 }
                 .font(.system(size: 17, weight: .bold))
@@ -308,7 +310,7 @@ struct MPRecordView: View {
             .disabled(isSending || audience.isEmpty)
             .opacity(audience.isEmpty ? 0.45 : 1)
 
-            if audience != "friends", vm.errorMessage != nil, vm.phase != .publishing {
+            if audience == "everyone", vm.errorMessage != nil, vm.phase != .publishing {
                 Button("Save as draft instead") { saveDraft() }
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(palette.text)
@@ -322,12 +324,14 @@ struct MPRecordView: View {
     private var isSending: Bool { vm.phase == .publishing || sendingToFriends }
 
     private var primaryTitle: String {
+        if sendingToFriends, friendsClip?.onlyMe == true { return "Saving…" }
         if sendingToFriends { return reached == 0 ? "Sending…" : "Sent to \(reached) of \(friendsClip?.friends.count ?? friends.count)" }
         if vm.phase == .publishing {
             return vm.uploadProgress > 0 && vm.uploadProgress < 1 ? "Uploading \(Int(vm.uploadProgress * 100))%" : "Posting…"
         }
         switch audience {
         case "everyone": return "Post for everyone"
+        case "me": return friendsProblem == nil ? "Save for only me" : "Try again"
         case "friends":
             if friends.isEmpty { return "Choose friends" }
             if friendsClip?.delivered.isEmpty == false { return "Try again" }
@@ -338,6 +342,7 @@ struct MPRecordView: View {
 
     private func primary() {
         if audience == "everyone" { send() }
+        else if audience == "me" { keepForMe() }
         else if friends.isEmpty { onFriends() }
         else { sendToFriends() }
     }
@@ -346,6 +351,7 @@ struct MPRecordView: View {
         let on = audience == id
         return Button {
             Haptics.trigger(.light)
+            if audience != id { friendsProblem = nil }
             audience = id
             if id == "friends", friends.isEmpty { onFriends() }
         } label: {
@@ -368,7 +374,7 @@ struct MPRecordView: View {
         }
         .buttonStyle(.plain)
         // Part of the clip is already with friends: finish or delete it, don't switch.
-        .disabled(isSending || (friendsClip?.delivered.isEmpty == false && id == "everyone"))
+        .disabled(isSending || (friendsClip?.delivered.isEmpty == false && id != "friends"))
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
@@ -705,6 +711,39 @@ struct MPRecordView: View {
                 } else {
                     friendsProblem = (error as? LocalizedError)?.errorDescription ?? "Couldn't send it. Try again."
                 }
+            }
+        }
+    }
+
+    private func keepForMe() {
+        guard let url = vm.recordedFileURL, !sendingToFriends else { return }
+        audioPlayer.pause()
+        friendsProblem = nil
+        reached = 0
+        sendingToFriends = true
+        let title = vm.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task { @MainActor in
+            defer { sendingToFriends = false }
+            do {
+                let signer = try makeSigner()
+                // Trying again: the same clip, so its audio isn't uploaded twice.
+                let clip: PrivateMessageService.FriendsClip
+                if let started = friendsClip, started.onlyMe, started.sender == signer.publicKey {
+                    started.title = title
+                    clip = started
+                } else {
+                    clip = .init(title: title, mimeType: vm.mimeType(for: url), durationSeconds: max(1, Int(vm.finalDuration.rounded())),
+                                 sender: signer.publicKey, friends: [], onlyMe: true)
+                }
+                friendsClip = clip
+                try await privateChats.sendToFriends(clip, fileURL: url, signer: signer,
+                                                     blossomServers: await blossomServers(signer.publicKey)) { _ in }
+                guard friendsClip === clip else { return }
+                Haptics.trigger(.medium)
+                toastStore.show("Saved for you. It's on Home, under Follow.", type: .success)
+                reset()
+            } catch {
+                friendsProblem = "Couldn't save it. Check your connection and try again."
             }
         }
     }

@@ -307,19 +307,25 @@ final class PrivateMessageService {
     /// the people it missed and nobody gets it twice.
     final class FriendsClip {
         let id = UUID().uuidString.lowercased()
-        let title: String
+        var title: String
         let mimeType: String
         let durationSeconds: Int
         let createdAt = Int(Date().timeIntervalSince1970)
         let sender: String
         private(set) var friends: [String]
+        /// Nobody else gets it, whatever the friends list says.
+        let onlyMe: Bool
         fileprivate var uploaded: (NIP17.EncryptedFile, [String])?
+        /// The key the file is stored with goes only in your own sealed copy, so any device of yours can
+        /// delete the file. Friends are never given it.
+        fileprivate var fileKey: secp256k1.Signing.PrivateKey?
         fileprivate(set) var delivered = Set<String>()
         var waiting: [String] { friends.filter { !delivered.contains($0) } }
         /// Someone taken off the list before they got the clip no longer gets it.
         func keepOnly(_ people: Set<String>) { friends = friends.filter { delivered.contains($0) || people.contains($0) } }
 
-        init(title: String, mimeType: String, durationSeconds: Int, sender: String, friends: [String]) {
+        init(title: String, mimeType: String, durationSeconds: Int, sender: String, friends: [String], onlyMe: Bool = false) {
+            self.onlyMe = onlyMe
             self.title = title
             self.mimeType = mimeType
             self.durationSeconds = durationSeconds
@@ -333,23 +339,14 @@ final class PrivateMessageService {
     func send(_ clip: FriendsClip, audio: () throws -> Data, signer: PrivateSigner, blossomServers: [String],
               progress: @escaping @MainActor (Int) -> Void) async throws -> NIP17.Message {
         let me = signer.publicKey
-        guard me == clip.sender, !clip.friends.isEmpty else { throw SendError.noRecipients }
-        if clip.uploaded == nil {
-            clip.uploaded = try await encryptAndUpload(try audio(), signer: signer, blossomServers: blossomServers)
-        }
-        guard let (file, urls) = clip.uploaded else { throw SendError.uploadFailed }
-        let title = clip.title.isEmpty ? [] : [["title", clip.title]]
-        func rumor(to person: String, _ tag: [String]) -> Rumor {
-            NIP17.voiceNoteRumor(sender: me, recipients: [person], url: urls[0], fallbackURLs: Array(urls.dropFirst()),
-                                 file: file, mimeType: clip.mimeType, durationSeconds: clip.durationSeconds,
-                                 extraTags: [tag] + title, createdAt: clip.createdAt)
-        }
+        guard !clip.onlyMe, me == clip.sender, !clip.friends.isEmpty else { throw SendError.noRecipients }
+        let rumor = try await rumors(for: clip, audio: audio, signer: signer, blossomServers: blossomServers)
         let waiting = clip.waiting
         for start in stride(from: 0, to: waiting.count, by: 4) {
             let few = Array(waiting[start..<min(start + 4, waiting.count)])
             await withTaskGroup(of: (String, Bool).self) { group in
                 for person in few {
-                    let note = rumor(to: person, [NIP17.clipTag, clip.id])
+                    let note = rumor(person, [NIP17.clipTag, clip.id])
                     group.addTask {
                         let relays = await self.deliveryRelays(for: person)
                         guard !relays.isEmpty, let wrap = try? await NIP59.giftWrap(note, to: person, signer: signer) else { return (person, false) }
@@ -361,13 +358,60 @@ final class PrivateMessageService {
             await progress(clip.delivered.count)
         }
         guard !clip.delivered.isEmpty else { throw SendError.notDelivered(clip.waiting) }
-        let mine = rumor(to: me, [NIP17.clipTag, clip.id, String(clip.delivered.count)])
+        let mine = rumor(me, [NIP17.clipTag, clip.id, String(clip.delivered.count)])
         if let wrap = try? await NIP59.giftWrap(mine, to: me, signer: signer) {
             PushNotifications.noteSent()
             _ = await DirectRelay.publish(wrap, to: await ensureOwnInbox(signer: signer))
         }
         guard let message = NIP17.parse(mine) else { throw SendError.uploadFailed }
         return message
+    }
+
+    /// Encrypts and uploads the clip once, then makes the private note for one person.
+    private func rumors(for clip: FriendsClip, audio: () throws -> Data, signer: PrivateSigner,
+                        blossomServers: [String]) async throws -> (_ person: String, _ tag: [String]) -> Rumor {
+        if clip.uploaded == nil {
+            let key = try secp256k1.Signing.PrivateKey()
+            clip.uploaded = try await encryptAndUpload(try audio(), signer: signer, blossomServers: blossomServers, oneTimeKey: key)
+            clip.fileKey = key
+        }
+        guard let (file, urls) = clip.uploaded else { throw SendError.uploadFailed }
+        let title = clip.title.isEmpty ? [] : [["title", clip.title]]
+        let fileKey = clip.fileKey.map { [[NIP17.fileKeyTag, NIP19.bytesToHex(Array($0.dataRepresentation))]] } ?? []
+        return { person, tag in
+            NIP17.voiceNoteRumor(sender: clip.sender, recipients: [person], url: urls[0], fallbackURLs: Array(urls.dropFirst()),
+                                 file: file, mimeType: clip.mimeType, durationSeconds: clip.durationSeconds,
+                                 extraTags: [tag] + title + (person == clip.sender ? fileKey : []), createdAt: clip.createdAt)
+        }
+    }
+
+    /// Keeps a clip for this account alone: the same copy as above, with no friends counted. It's the
+    /// only copy, so unlike there it must be stored before this returns.
+    func keepForMe(_ clip: FriendsClip, audio: () throws -> Data, signer: PrivateSigner, blossomServers: [String]) async throws -> NIP17.Message {
+        let me = signer.publicKey
+        guard clip.onlyMe, me == clip.sender else { throw SendError.uploadFailed }
+        let mine = try await rumors(for: clip, audio: audio, signer: signer, blossomServers: blossomServers)(me, [NIP17.clipTag, clip.id, "0"])
+        guard let message = NIP17.parse(mine) else { throw SendError.uploadFailed }
+        let wrap = try await NIP59.giftWrap(mine, to: me, signer: signer)
+        PushNotifications.noteSent()
+        guard !(await DirectRelay.publish(wrap, to: await ensureOwnInbox(signer: signer))).isEmpty else { throw SendError.notDelivered([me]) }
+        return message
+    }
+
+    /// Deletes your own clip: first a sealed note to yourself, so your other devices drop it too (until
+    /// a relay has that, nothing is deleted), then its file. Returns whether every stored copy is gone.
+    func deleteClip(_ message: NIP17.Message, signer: PrivateSigner) async throws -> Bool {
+        let me = signer.publicKey
+        guard let clipId = message.clipId, message.sender == me else { throw SendError.uploadFailed }
+        let note = Rumor(pubkey: me, kind: NIP17.deleteKind,
+                         tags: [["p", me], ["e", message.id], ["k", String(NIP17.fileMessageKind)], [NIP17.clipTag, clipId]], content: "")
+        let wrap = try await NIP59.giftWrap(note, to: me, signer: signer)
+        PushNotifications.noteSent()
+        guard !(await DirectRelay.publish(wrap, to: await ensureOwnInbox(signer: signer))).isEmpty else { throw SendError.notDelivered([me]) }
+        // Saved before clips kept this key: the file can't be deleted.
+        guard let file = message.file, let key = message.fileKey, let sha256 = file.sha256 else { return false }
+        let urls = [file.url] + file.fallbackURLs
+        return await BlossomUploader.deletePrivateNote(sha256: sha256, keyHex: key, stored: urls) >= urls.count
     }
 
     private func aboutClip(_ message: NIP17.Message) -> [[String]] {

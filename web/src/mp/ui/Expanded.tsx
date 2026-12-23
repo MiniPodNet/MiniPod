@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChevronDown, Globe, Lock, Mic, Pause, Play } from 'lucide-react'
 import { age, clock } from '../core/nostr'
 import { feedPlayer, usePlayer, usePlaying, type Player } from '../core/player'
-import { titleOf, type Clip } from '../core/posts'
+import { ONLY_ME, titleOf, type Clip } from '../core/posts'
 import { openSheet, useApp } from '../state/app'
 import { useAuth } from '../state/auth'
 import { isVisible, needsAccount, play, skip, useFeed } from '../state/feed'
@@ -119,7 +119,7 @@ export function FullClip({ clip, dir, player, actions, onReply = () => needsAcco
       <div key={clip.id} className={`fullpage ${dir}`} style={drag ? { transform: `translateY(${drag}px)`, animation: 'none' } : undefined}>
         <div className="row" style={{ justifyContent: 'space-between', minHeight: 56 }}>
           <Circle icon={ChevronDown} label="Close" size={46} onClick={onClose} />
-          <span className="row meta" style={{ gap: 4 }}>{clip.friends === undefined ? <><Globe size={14} /> Public</> : <><Lock size={14} style={{ color: 'var(--signal)' }} /> {clip.friends ? `Friends · ${clip.friends}` : 'Friends'}</>}</span>
+          <span className="row meta" style={{ gap: 4 }}>{clip.friends === undefined ? <><Globe size={14} /> Public</> : <><Lock size={14} style={{ color: 'var(--signal)' }} /> {clip.friends === ONLY_ME ? 'Only me' : clip.friends ? `Friends · ${clip.friends}` : 'Friends'}</>}</span>
         </div>
         <BigWave clip={clip} player={player} onPlay={onPlay} />
         <div className="row fullmid" style={{ flex: 1, minHeight: 0, alignItems: 'flex-end', gap: 8 }}>

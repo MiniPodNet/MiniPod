@@ -47,6 +47,20 @@ class PrivateVoiceTest {
         val mine = clip(listOf(me), listOf(Nip17.CLIP_TAG, "c1", "2"), listOf("title", "Mangoes today"))
         assertEquals("c1", theirs.clipId); assertEquals("Mangoes today", theirs.title); assertNull(theirs.friendCount)
         assertEquals(2, mine.friendCount)
+        // Kept for only me: addressed to nobody else, and no friends counted.
+        val onlyMe = clip(listOf(me), listOf(Nip17.CLIP_TAG, "c2", "0"))
+        assertEquals(setOf(me), onlyMe.participants); assertEquals("c2", onlyMe.clipId); assertEquals(0, onlyMe.friendCount)
+        // Your own copy keeps the key that can delete its file; one in a friend's copy is ignored.
+        val key = listOf(Nip17.FILE_KEY_TAG, "ab".repeat(32))
+        assertNull(onlyMe.fileKey)
+        assertEquals("ab".repeat(32), clip(listOf(me), listOf(Nip17.CLIP_TAG, "c2", "0"), key).fileKey)
+        assertEquals("ab".repeat(32), clip(listOf(me), listOf(Nip17.CLIP_TAG, "c2", "2"), key).fileKey)
+        assertNull(clip(listOf(amina), listOf(Nip17.CLIP_TAG, "c2"), key).fileKey)
+        assertNull(clip(listOf(me), listOf(Nip17.CLIP_TAG, "c2", "0"), listOf(Nip17.FILE_KEY_TAG, "nope")).fileKey)
+        // Deleting it: never a note to show, and it names the clip.
+        val deletion = Rumor(me, Nip17.DELETE_KIND, listOf(listOf("p", me), listOf("e", onlyMe.id), listOf(Nip17.CLIP_TAG, "c2")), "")
+        assertNull(Nip17.parse(deletion)); assertEquals("c2", Nip17.deletedClip(deletion))
+        assertNull(Nip17.deletedClip(Rumor(me, Nip17.FILE_MESSAGE_KIND, listOf(listOf("p", me), listOf(Nip17.CLIP_TAG, "c2", "0")), "")))
         // The copies have different ids, but hearts and zaps meet under the clip.
         assertNotEquals(theirs.id, mine.id)
         assertEquals(theirs.reactionKey, mine.reactionKey)

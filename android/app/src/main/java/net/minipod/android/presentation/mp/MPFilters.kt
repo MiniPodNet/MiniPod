@@ -103,26 +103,26 @@ data class MPClipFilters(
             "Basketball" to "basketball nba",
             "Running" to "running marathon run",
             "Boxing" to "boxing ufc mma",
-            "Science" to "science research physics chemistry biology geology math materials engineering",
+            "Science" to "science research physics chemistry biology geology math materials engineering electricity metals measurement",
             "Nature" to "nature wildlife climate weather ocean water volcanoes agriculture farming",
             "Space" to "space nasa astronomy",
             "Health" to "health medicine fitness wellness",
-            "Tech" to "tech technology software computing internet networks semiconductors cryptography nostr",
+            "Tech" to "tech technology software computing internet networks semiconductors cryptography nostr security gps unicode",
             "AI" to "ai llm chatgpt claude",
             "Phones" to "phone phones iphone android",
             "Bitcoin" to "bitcoin btc lightning sats",
-            "Culture" to "culture art film",
+            "Culture" to "culture art film architecture craft chess",
             "Food" to "food cooking recipe coffee cheese",
-            "Travel" to "travel trip aviation passports",
+            "Travel" to "travel trip aviation passports maps navigation rail transport",
             "Books" to "books book reading",
             "Faith" to "faith quran bible prayer religion",
             "Islam" to "islam quran muslim ramadan",
             "Christianity" to "christian christianity bible church",
-            "Business" to "business economy economics markets finance trade retail shipping logistics",
+            "Business" to "business economy economics markets finance trade retail shipping logistics manufacturing pricing property smallbusiness franchising cashflow",
             "History" to "history ancient historical archaeology",
-            "Learning" to "learn learning education explainer",
+            "Learning" to "learn learning education explainer productivity careers personaldevelopment psychology habits",
             "Languages" to "language languages linguistics writing arabic",
-            "Explainers" to "explainer minipicks explained"
+            "Explainers" to "explainer explained"
         ).mapValues { it.value.split(' ') }
 
         /**

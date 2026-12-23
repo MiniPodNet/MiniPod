@@ -33,6 +33,10 @@ object Nip17 {
      * a normal private voice note. In the sender's own copy a second value counts the friends.
      */
     const val CLIP_TAG = "minipod-clip"
+    /** In your own copy of a clip for Friends or only you: the one-time key its file was stored with, which can delete it. */
+    const val FILE_KEY_TAG = "minipod-file-key"
+    /** Deletes your own clip, by its clip id, on every device of yours (sealed like the rest). */
+    const val DELETE_KIND = 5
     /**
      * On an answer, heart or zap: the Friends clip it's about. The sender's copy of the clip has
      * another note id than the friend's, so the `e` tag alone would point to nothing there.
@@ -176,7 +180,9 @@ object Nip17 {
         /** They joined MiniPod from your link: a card in Chats, not a note. */
         val joined: Boolean = false,
         /** The voice note an invite link carried: kept only on this phone, never sent, so it can't be hearted. */
-        val fromInvite: Boolean = false
+        val fromInvite: Boolean = false,
+        /** Your own copy of a clip: the key its file was stored with, which can delete it. */
+        val fileKey: String? = null
     ) {
         /** Who is speaking in the note. */
         val speaker: String get() = sharedFrom ?: sender
@@ -221,16 +227,23 @@ object Nip17 {
                 if (URLSafety.publicHttps(rumor.content) == null) return null
                 val file = FileReference(rumor.content, rumor.value("file-type"), key, nonce, rumor.value("x"),
                     rumor.value("duration")?.toIntOrNull(), rumor.values("fallback").take(4))
+                val friendCount = rumor.tags.firstOrNull { it.size > 2 && it[0] == CLIP_TAG }?.get(2)?.toIntOrNull()
                 Message(rumor.id, rumor.pubkey, participants, rumor.sentAt, null, file, subject, replyTo, Transport.NIP17, groupId,
                     clipId(rumor), rumor.value("title")?.take(200),
-                    rumor.tags.firstOrNull { it.size > 2 && it[0] == CLIP_TAG }?.get(2)?.toIntOrNull(), rumor.value(ABOUT_CLIP_TAG),
+                    friendCount, rumor.value(ABOUT_CLIP_TAG),
                     sharedFrom = if (groupId == null) null else rumor.value(SHARED_FROM_TAG)?.lowercase()?.takeIf { v ->
                         v.length == 64 && v.all { it in '0'..'9' || it in 'a'..'f' } && v != rumor.pubkey.lowercase()
+                    },
+                    fileKey = rumor.value(FILE_KEY_TAG)?.takeIf { k ->
+                        friendCount != null && clipId(rumor) != null && k.length == 64 && k.all { it in '0'..'9' || it in 'a'..'f' }
                     })
             }
             else -> null
         }
     }
+
+    /** The clip id in your note that you deleted a clip of yours. */
+    fun deletedClip(rumor: Rumor): String? = if (rumor.kind == DELETE_KIND) clipId(rumor) else null
 
     /** Only a note to one person (or the sender's own copy) can be a Friends clip. */
     private fun clipId(rumor: Rumor): String? =

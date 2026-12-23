@@ -32,6 +32,7 @@ struct ListenView: View {
     @State private var zapPost: AudioPost?
     /// The private note being zapped (paid from the connected wallet, told only to the chat).
     @State private var chatZapMessage: NIP17.Message?
+    @State private var deleteTarget: NIP17.Message?
     @State private var profilePost: AudioPost?
     @State private var expandedPost: AudioPost?
     @State private var blockPost: AudioPost?
@@ -329,7 +330,7 @@ struct ListenView: View {
             }
             #endif
             connectHandsFree()
-            feedVM.clipFilter = { [filters] in filters.matches($0) }
+            feedVM.setFilters(filters)
             feedVM.friendAudio = { id in
                 guard let message = privateChats.messages.first(where: { $0.id == id }) else { throw URLError(.fileDoesNotExist) }
                 return try await privateChats.audioFile(for: message)
@@ -367,7 +368,10 @@ struct ListenView: View {
             let friends = friendList.friends
             Task { await privateChats.loadProfiles(friends) }
         }
-        .onChange(of: friendPosts) { _, posts in feedVM.showFriendClips(posts) }
+        .onChange(of: friendPosts) { _, posts in
+            if let open = expandedPost, open.isFriendsOnly, open.isMine(keyManager.publicKeyHex), !open.stays(in: posts) { expandedPost = nil }
+            feedVM.showFriendClips(posts)
+        }
         .onReceive(privateChats.$messages.receive(on: DispatchQueue.main)) { messages in
             // (One step later, as the store itself still holds the old list while it tells.)
             // The first load only remembers what's there; later arrivals get the banner.
@@ -428,7 +432,7 @@ struct ListenView: View {
             feedVM.actionError = nil
         }
         .onChange(of: filters) { _, newFilters in
-            feedVM.clipFilter = { newFilters.matches($0) }
+            feedVM.setFilters(newFilters)
             jumpToFirstVisibleIfNeeded()
         }
         .onChange(of: tab) { _, newTab in
@@ -490,6 +494,13 @@ struct ListenView: View {
             Text(settings.nwcClient == nil
                  ? "Zaps in chats are paid from a connected wallet. Connect one in Settings."
                  : "Paid straight to them from your wallet. Only this chat sees the zap.")
+        }
+        .alert("Delete this clip?", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }), presenting: deleteTarget) { message in
+            Button("Delete", role: .destructive) { deleteOwnClip(message) }
+            Button("Cancel", role: .cancel) {}
+        } message: { message in
+            Text(privateChats.isOnlyMe(message) ? "It's removed from all your devices. This can't be undone."
+                 : "It's removed from all your devices. Friends who already played it may still have it. This can't be undone.")
         }
         .confirmationDialog(
             "Block \(blockPost?.username ?? "")?",
@@ -1209,7 +1220,9 @@ struct ListenView: View {
     private var feedContent: some View {
         let loaded = feedVM.posts.enumerated().filter { !feedVM.hiddenIds.contains($0.element.id) }
         let visible = loaded.filter { feedVM.isVisible($0.element) }
-        if visible.isEmpty, !loaded.isEmpty {
+        if visible.isEmpty, feedVM.isLooking {
+            lookingView
+        } else if visible.isEmpty, !loaded.isEmpty {
             noMatchesView
         } else if visible.isEmpty {
             statusView
@@ -1276,16 +1289,16 @@ struct ListenView: View {
                         replies: index == feedVM.currentIndex && post.commentsCount > 0 ? threads.loader(for: post, relayPool: relayPool) : nil,
                         feedOnly: true,
                         audience: post.audience,
-                        onAudience: post.isFriendsOnly && post.isMine(keyManager.publicKeyHex) ? { showFriends = true } : nil,
+                        onAudience: post.isFriendsOnly && !post.isOnlyMe && post.isMine(keyManager.publicKeyHex) ? { showFriends = true } : nil,
                         onShelf: true
                     )
                     // As in the design: the playing card a little wider than the up-next cards.
                     .padding(.horizontal, index == feedVM.currentIndex ? 10 : 12)
-                    .padding(.bottom, index == feedVM.currentIndex ? 14 : 6)
+                    .padding(.bottom, 14)
                 }
                 .id(post.id)
                 .onAppear {
-                    if index >= feedVM.posts.count - 4 { Task { await feedVM.loadNextPage() } }
+                    if order >= visible.count - 4 { Task { await feedVM.loadNextPage() } }
                 }
             }
             feedFooter
@@ -1299,10 +1312,25 @@ struct ListenView: View {
     /// Under the last card: a small spinner while more clips load, or a calm end-of-feed card.
     @ViewBuilder
     private var feedFooter: some View {
-        if case .loadingMore = feedVM.status {
-            ProgressView().tint(palette.secondaryText).frame(maxWidth: .infinity).padding(.vertical, 18)
+        if feedVM.isLooking {
+            feedSpinner
+        } else if case .loadingMore = feedVM.status {
+            feedSpinner
         }
         // No "You're caught up" message at the end of the list.
+    }
+
+    private var feedSpinner: some View {
+        ProgressView().tint(palette.secondaryText).frame(maxWidth: .infinity).padding(.vertical, 18)
+    }
+
+    private var lookingView: some View {
+        VStack(spacing: 12) {
+            ProgressView().tint(palette.secondaryText)
+            Text("Looking for clips…").font(MPFont.meta).foregroundColor(palette.secondaryText)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 80)
     }
 
     /// Grey placeholder cards in the shape of real ones, so the screen doesn't jump when clips
@@ -1353,7 +1381,7 @@ struct ListenView: View {
             Text(filters == MPClipFilters() ? "Nothing new here." : "Nothing matches these filters.")
                 .font(MPFont.cardTitle).foregroundColor(palette.text)
             Text(filters == MPClipFilters() ? "News older than \(MPClipFilters.newsDays) days leaves the feeds. Pull down to check for new clips."
-                 : "Only clips loaded so far are filtered. Scroll Global or clear the filters to hear more.")
+                 : "No clips like this in your feeds yet. Try another topic, or add Global from the feed menu.")
                 .font(MPFont.meta).foregroundColor(palette.secondaryText).multilineTextAlignment(.center)
             if filters != MPClipFilters() {
                 Button {
@@ -1451,7 +1479,7 @@ struct ListenView: View {
         friendsClips.map { message in
             var post = privatePost(message)
             post.title = message.title ?? ""
-            post.friendsOnly = message.friendCount ?? 0
+            post.friendsOnly = privateChats.isOnlyMe(message) ? AudioPost.onlyMe : message.friendCount ?? 0
             return post
         }
     }
@@ -2924,7 +2952,7 @@ struct ListenView: View {
         let saved = privateChats.saved.contains(message.id)
         let sats = privateChats.zapSats(message)
         let mine = message.sender == privateChats.myPubkey
-        return [
+        let actions = [
             MPAction(id: "like", systemImage: "heart", activeSystemImage: "heart.fill", count: hearts > 0 ? hearts : nil,
                      isActive: liked, accessibilityLabel: liked ? "Remove heart" : "Heart") {
                 heartPrivate(message)
@@ -2940,6 +2968,21 @@ struct ListenView: View {
                 toastStore.show(saved ? "Removed from saved" : "Saved on this phone only", type: .success)
             }
         ]
+        guard mine, message.clipId != nil else { return actions }
+        // Nobody else can heart or zap a clip that's only yours.
+        return (privateChats.isOnlyMe(message) ? actions.filter { $0.id == "save" } : actions)
+            + [MPAction(id: "delete", systemImage: "trash", accessibilityLabel: "Delete clip") { deleteTarget = message }]
+    }
+
+    private func deleteOwnClip(_ message: NIP17.Message) {
+        Task {
+            do {
+                let clean = try await privateChats.deleteOwnClip(message, signer: try keyManager.makePrivateSigner())
+                toastStore.show(clean ? "Clip deleted" : "Clip deleted. A server may keep a scrambled copy", type: clean ? .success : .info)
+            } catch {
+                toastStore.show("Couldn't delete it. Check your connection and try again", type: .error)
+            }
+        }
     }
 
     /// Plays a private note: decrypted from this phone, downloaded first only when tapped.
@@ -3300,7 +3343,7 @@ struct ListenCard: View {
                             if post.replyToId != nil { Text("Reply ·") }
                             if post.isFriendsOnly {
                                 Image(systemName: "lock.fill").font(.system(size: 9.5)).foregroundColor(palette.signal)
-                                    .accessibilityLabel("Friends only")
+                                    .accessibilityLabel(post.isOnlyMe ? "Only me" : "Friends only")
                             }
                             Text(post.username).lineLimit(1)
                             Text("·")
@@ -3576,6 +3619,7 @@ extension AudioPost {
     /// The badge on its card. Your own Friends clips also say how many friends got it.
     var audience: MPAudience {
         guard let friendsOnly else { return .publicPost }
+        if isOnlyMe { return .friends("Only me") }
         return .friends(friendsOnly > 0 ? "Friends · \(friendsOnly)" : "Friends")
     }
 }

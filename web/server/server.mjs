@@ -501,6 +501,9 @@ async function serveStatic(res, pathname) {
 
 const server = createServer(async (req, res) => {
   try {
+    // Browsers that have been here once never try the unencrypted address again.
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
     const url = new URL(req.url || '/', 'http://localhost')
     let pathname
     try { pathname = decodeURIComponent(url.pathname) } catch { res.writeHead(400).end(); return }

@@ -6,7 +6,7 @@ import { memo, useEffect, useState, type ReactNode } from 'react'
 import { AudioLines, Check, ChevronDown, ChevronRight, ChevronUp, Globe, Lock, Mic, Reply, Users, VolumeX } from 'lucide-react'
 import { age, clock, MINIPICKS_OWNER } from '../core/nostr'
 import { feedPlayer, usePlayer, usePlaying, type Player } from '../core/player'
-import { titleOf, type Clip } from '../core/posts'
+import { ONLY_ME, titleOf, type Clip } from '../core/posts'
 import { useAuth } from '../state/auth'
 import { needsAccount } from '../state/feed'
 import { usePerson } from '../state/people'
@@ -17,7 +17,7 @@ import { openPerson } from './clipActions'
 import { Actions, Avatar, cx, seedOf, type Action } from './kit'
 
 /** Who can hear a clip: the badge on the playing card. */
-export type Audience = { kind: 'public' } | { kind: 'private' } | { kind: 'group'; name: string } | { kind: 'friends'; count: number }
+export type Audience = { kind: 'public' } | { kind: 'private' } | { kind: 'me' } | { kind: 'group'; name: string } | { kind: 'friends'; count: number }
 const PUBLIC: Audience = { kind: 'public' }
 
 export const Card = memo(function Card({
@@ -55,8 +55,7 @@ export const Card = memo(function Card({
       <div className="window"><Screen clip={clip} player={player} playerKey={key} onPlay={onPlay} position={position} silent={silent} /></div>
       <div className="panel2 keys">
         <PlayingKeys player={player} playerKey={key} onPlay={onPlay} onReply={onReply} />
-        <hr />
-        <Actions items={actions} />
+        {actions.length > 0 && <><hr /><Actions items={actions} /></>}
         {audience.kind === 'friends' && onReply && <div className="dim center one" style={{ fontSize: 13, padding: '5px 0 2px' }}>Only {name.split(' ')[0]} hears your reply.</div>}
       </div>
       <RepliesRow clip={clip} actions={actions} onReply={onReply} />
@@ -75,7 +74,7 @@ function Header({ clip, name, avatar, canFollow, following, onProfile, onFollow,
   useEffect(() => setMore(false), [clip.id])
   const description = (clip.tags.length ? clip.description.replace(/(^|\s)#[\p{L}\p{N}_]+/gu, '') : clip.description).trim()
   const AudienceIcon = audience.kind === 'public' ? Globe : audience.kind === 'group' ? Users : Lock
-  const audienceTitle = audience.kind === 'public' ? 'Public' : audience.kind === 'private' ? 'Private'
+  const audienceTitle = audience.kind === 'public' ? 'Public' : audience.kind === 'private' ? 'Private' : audience.kind === 'me' ? 'Only me'
     : audience.kind === 'friends' ? (audience.count ? `Friends · ${audience.count}` : 'Friends') : audience.name
   return (
     <div className="panel2 header">
@@ -193,7 +192,7 @@ function RestingCard({ clip, name, avatar, isHeard, silent, actions, onPlay, onP
           <span className="rtitle one" dir="auto">{title}</span>
           <span className="row dim" style={{ gap: 5, fontSize: 12.5, minWidth: 0, width: '100%' }}>
             {clip.replyTo && <span style={{ flex: 'none' }}>Reply ·</span>}
-            {clip.friends !== undefined && <Lock size={11} strokeWidth={2.6} style={{ flex: 'none', color: 'var(--signal)' }} aria-label="Friends only" />}
+            {clip.friends !== undefined && <Lock size={11} strokeWidth={2.6} style={{ flex: 'none', color: 'var(--signal)' }} aria-label={clip.friends === ONLY_ME ? 'Only me' : 'Friends only'} />}
             <span className="one">{name}</span><span style={{ flex: 'none' }}>· {age(clip.timestamp)}</span>
             {/* Heard clips are skipped when the one playing ends, so they say so. */}
             {silent ? <span className="tag"><VolumeX size={11} />NO AUDIO</span> : isHeard && <span className="tag"><Check size={11} />HEARD</span>}

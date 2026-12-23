@@ -11,7 +11,7 @@ import { feedPlayer, sidePlayer, usePlayer } from '../core/player'
 import { haptic, openSheet, toast, useApp } from '../state/app'
 import { me, useAuth } from '../state/auth'
 import {
-  addMembers, catchUpCount, clipTitle, closeChat, conversations, createGroup, doneWithJoin, dropWaitingNote, joinRequests, firstName, friendsClips, groups, acceptPerson, joinedFromLinks, hasHeart, hasZapped, heartCount, isGroupInvite, isNotice, isRequest, isUnheard, joinGroup, leaveGroup, openChat, openNotes, playNote, refreshChats,
+  addMembers, catchUpCount, clipTitle, closeChat, conversations, createGroup, deleteOwnClip, doneWithJoin, dropWaitingNote, joinRequests, firstName, friendsClips, groups, acceptPerson, joinedFromLinks, hasHeart, hasZapped, heartCount, isGroupInvite, isNotice, isOnlyMe, isRequest, isUnheard, joinGroup, leaveGroup, openChat, openNotes, playNote, refreshChats,
   renameGroup, sendToOpen, sendWaitingNote, shareEarlier, startCatchUp, toggleHeart, toggleMuteGroup, useChats, zapNote, zapSats,
   type Conversation, type Group,
 } from '../state/chats'
@@ -481,12 +481,23 @@ export function useFriendActions(id: string): Action[] {
   const s = useChats()
   const m = s.messages.find(x => x.id === id)
   if (!m) return []
+  const remove: Action = { id: 'delete', icon: Trash2, label: 'Delete clip', run: () => askDelete(m, !isOnlyMe(m, s)) }
+  if (isOnlyMe(m, s)) return [remove] // nobody else can heart or zap it
   const mine = m.sender === s.owner, sats = zapSats(s, m), liked = hasHeart(s, m), hearts = heartCount(s, m)
   return [
     // Your own clip went to each friend apart, so there's nobody to tell.
     { id: 'like', icon: ICONS.like, label: liked ? `Remove heart, ${hearts}` : `Heart, ${hearts}`, count: hearts, on: liked, fillOn: true, run: () => (mine ? toast('Hearts from your friends show here') : void heart(m)) },
     { id: 'zap', icon: ICONS.zap, label: `Zap, ${sats} sats`, count: sats, on: hasZapped(s, m), fillOn: true, run: () => (mine ? toast("You can't zap your own note") : askZap(m)) },
+    ...(mine ? [remove] : []),
   ]
+}
+
+function askDelete(m: Message, shared: boolean) {
+  openSheet({ type: 'actions', title: 'Delete this clip?', message: `It's removed from all your devices. ${shared ? 'Friends who already played it may still have it. ' : ''}This can't be undone.`, actions: [
+    { label: 'Delete', destructive: true, run: () => { void deleteOwnClip(m).then(
+      clean => toast(clean ? 'Clip deleted' : 'Clip deleted. A server may keep a scrambled copy', clean ? 'success' : undefined),
+      () => toast("Couldn't delete it. Check your connection and try again", 'error')) } },
+  ] })
 }
 
 /** Answers a friend's clip in your chat with them. */

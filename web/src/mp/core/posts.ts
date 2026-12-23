@@ -28,10 +28,13 @@ export interface Clip {
   /** Set when this clip is a voice reply. */
   replyTo?: string
   /** A clip for Friends: who may hear it is private, and so is its audio. In your own, how many friends
-   *  got it; 0 in someone else's. Such a clip is never saved with the feed nor asked about on relays. */
+   *  got it, or ONLY_ME; 0 in someone else's. Such a clip is never saved with the feed nor asked about on relays. */
   friends?: number
   event: NostrEvent
 }
+
+/** `friends` of a clip you kept for yourself. */
+export const ONLY_ME = -1
 
 const URL_RE = /https?:\/\/[^\s"'<>]+/g
 const AUDIO_EXT = ['mp3', 'm4a', 'aac', 'wav', 'aif', 'aiff', 'caf', 'mpga', 'webm', 'weba', 'ogg', 'oga', 'opus', 'flac']

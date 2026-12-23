@@ -58,11 +58,14 @@ export async function uploadPrivateNote(blob: Blob, sign: Sign, oneTimeKey = gen
 }
 
 /** Deletes a private note's file with the one-time key it was stored with. Best effort: a server that
- *  can't be reached keeps a scrambled file nobody has the key to. */
-export async function deletePrivateNote(hash: string, oneTimeKey: Uint8Array): Promise<void> {
+ *  can't be reached keeps a scrambled file nobody has the key to. `stored`: where the file is, asked
+ *  as well as the usual servers. Returns how many servers said it's deleted. */
+export async function deletePrivateNote(hash: string, oneTimeKey: Uint8Array, stored: string[] = []): Promise<number> {
   const auth = finalizeEvent({ kind: Kind.blossomAuth, created_at: now(), content: 'Delete voice note', tags: [['t', 'delete'], ['expiration', String(now() + 600)], ['x', hash]] }, oneTimeKey)
   const header = 'Nostr ' + btoa(JSON.stringify(auth))
-  await Promise.all(PRIVATE_SERVERS.map(s => fetch(`${s}/${hash}`, { method: 'DELETE', headers: { Authorization: header }, credentials: 'omit', signal: AbortSignal.timeout(10_000) }).catch(() => null)))
+  const servers = [...new Set([...PRIVATE_SERVERS, ...stored.map(u => new URL(u).origin)])]
+  const answers = await Promise.all(servers.map(s => fetch(`${s}/${hash}`, { method: 'DELETE', headers: { Authorization: header }, credentials: 'omit', signal: AbortSignal.timeout(10_000) }).then(r => r.ok, () => false)))
+  return answers.filter(Boolean).length
 }
 
 /** The server answered and said no to this permission (as opposed to not answering at all). */
