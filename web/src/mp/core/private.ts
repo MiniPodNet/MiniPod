@@ -47,8 +47,12 @@ export const JOIN_TAG = 'minipod-join'
 /** "I just joined MiniPod from your link": an empty message, shown as a card, never as a chat. */
 export const JOINED_TAG = 'minipod-joined'
 export const REACTION_KIND = 7
-export const DEFAULT_INBOX = ['wss://auth.nostr1.com', 'wss://relay.damus.io', 'wss://nos.lol']
-const OLD_DEFAULT_INBOX = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.0xchat.com']
+export const DEFAULT_INBOX = ['wss://relay.primal.net', 'wss://relay.damus.io', 'wss://nos.lol']
+// Defaults published before. (auth.nostr1.com closed for good in December 2026.)
+const OLD_DEFAULT_INBOXES = [
+  ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.0xchat.com'],
+  ['wss://auth.nostr1.com', 'wss://relay.damus.io', 'wss://nos.lol'],
+]
 
 export interface Rumor { id: string; pubkey: string; created_at: number; kind: number; tags: string[][]; content: string }
 
@@ -290,7 +294,7 @@ async function deliveryRelays(pubkey: string): Promise<string[]> {
 export async function ownInbox(): Promise<string[]> {
   const mine = me()
   const existing = await inboxRelays(mine)
-  const isOld = existing.length === OLD_DEFAULT_INBOX.length && existing.every(r => OLD_DEFAULT_INBOX.includes(r))
+  const isOld = OLD_DEFAULT_INBOXES.some(old => existing.length === old.length && existing.every(r => old.includes(r)))
   if (existing.length && !isOld) return withDefaults(existing)
   if (me() !== mine) return DEFAULT_INBOX // another account took over; its own list is left alone
   try {

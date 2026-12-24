@@ -79,6 +79,8 @@ struct ListenView: View {
     @State private var scrollTrack = MPScrollLineModel()
     // Private notes (NIP-17): the chat picked from the Private tab plays here on Listen.
     @State private var askPush = false
+    @ObservedObject private var push = PushNotifications.shared
+    @AppStorage("minipod.push.rowHidden") private var hidePushRow = false
     /// "Catch up": plays new private notes, then new group notes, one chat after another.
     @State private var catchingUp = false
     /// "Sam sent you a note · Listen": shown instead of interrupting what's playing.
@@ -346,7 +348,8 @@ struct ListenView: View {
             Task { await friendList.accountChanged() }
             privateChats.friendsAndFollows = contactList.followedPubkeys.union(friendList.friends)
             privateChats.configure(relayPool: relayPool, pubkey: pubkey)
-            PushNotifications.shared.configure(signer: keyManager.isLoggedIn ? try? keyManager.makeSigner() : nil)
+            PushNotifications.shared.configure(signer: keyManager.isLoggedIn ? try? keyManager.makeSigner() : nil,
+                                               others: keyManager.otherSigners(), accounts: keyManager.accountPubkeys)
             privatePeer = nil
             selectedGroup = nil
             listenMode = nil
@@ -397,7 +400,11 @@ struct ListenView: View {
             openChatsFromAlert()
         }
         .alert(MPPushText.question, isPresented: $askPush) {
-            Button("Turn on") { Task { await PushNotifications.shared.turnOn() } }
+            Button("Turn on") {
+                Task {
+                    if !(await PushNotifications.shared.turnOn()) { toastStore.show("Allow notifications for MiniPod in iPhone Settings", type: .info) }
+                }
+            }
             Button("Not now", role: .cancel) { PushNotifications.shared.markAsked() }
         } message: {
             Text(MPPushText.footnote + " You can change this in Settings.")
@@ -435,7 +442,9 @@ struct ListenView: View {
             feedVM.setFilters(newFilters)
             jumpToFirstVisibleIfNeeded()
         }
-        .onChange(of: tab) { _, newTab in
+        .onChange(of: tab) { oldTab, newTab in
+            // What came while Chats was open was seen there.
+            if oldTab == "chats" { privateChats.markNewPeopleSeen(follows: contactList.followedPubkeys, blocked: blockList.blockedPubkeys) }
             openMenu = nil
             menuPost = nil
             barHidden = false
@@ -544,7 +553,7 @@ struct ListenView: View {
             .environment(\.mpPalette, palette)
         }
         .sheet(item: $sendToNote, onDismiss: {}) { note in
-            MPSendToView(note: note.url, seconds: note.seconds, choices: sendToChoices,
+            MPSendToView(note: note.url, seconds: note.seconds, choices: sendToChoices, people: sendToPeople,
                          onSend: { target in
                              sentFromSheet = note.id
                              sendToNote = nil
@@ -554,6 +563,7 @@ struct ListenView: View {
                          onNewGroup: { pickNewChat(note, group: true) },
                          onSendLink: { await sendAsLink(note) })
                 .environment(\.mpPalette, palette)
+                .task { await privateChats.loadProfiles(Array(privateChats.friendsAndFollows.prefix(300))) }
                 .onDisappear {
                     // Closed without sending: the recording is thrown away.
                     if sentFromSheet != note.id && noteForNewChat?.id != note.id { try? FileManager.default.removeItem(at: note.url) }
@@ -1596,6 +1606,15 @@ struct ListenView: View {
     /// An alert was tapped: open the chats, once there is a signed-in screen to open them on.
     private func openChatsFromAlert() {
         guard PushNotifications.shared.openPrivateWaiting, linksReady, keyManager.isLoggedIn else { return }
+        // For another account on this phone: that one first. Once it's in use this runs again.
+        if let account = PushNotifications.shared.openAccount {
+            PushNotifications.shared.openAccount = nil
+            if account != keyManager.publicKeyHex, keyManager.switchTo(account) {
+                FeedCache.shared.clearAll()
+                toastStore.show("Switched to your other account", type: .success)
+                return
+            }
+        }
         PushNotifications.shared.openPrivateWaiting = false
         openChats()
     }
@@ -1612,14 +1631,16 @@ struct ListenView: View {
         privateCurrentId = nil
         replyTarget = nil
         if tab != "chats" { tab = "chats" }
+        privateChats.markNewPeopleSeen(follows: contactList.followedPubkeys, blocked: blockList.blockedPubkeys)
         refreshPrivate()
         askAboutNotificationsOnce()
     }
 
     private var showsListenLayer: Bool { tab == "listen" || (tab == "chats" && listenMode != nil) }
-    private var chatsUnheard: Int { keyManager.isLoggedIn ? privateUnheard + groupUnheard + newFriendsClips.count : 0 }
+    private var chatsUnheard: Int { keyManager.isLoggedIn ? privateUnheard + groupUnheard + newFriendsClips.count + newPeople : 0 }
+    private var newPeople: Int { privateChats.newPeopleCount(follows: contactList.followedPubkeys, blocked: blockList.blockedPubkeys) }
 
-    /// The first time someone opens Private or Groups: would they like to hear about new notes?
+    /// Once, after signing in or when Chats first opens: would they like to hear about new notes?
     private func askAboutNotificationsOnce() {
         guard keyManager.isLoggedIn, !PushNotifications.shared.asked, !PushNotifications.shared.enabled else { return }
         askPush = true
@@ -2057,6 +2078,7 @@ struct ListenView: View {
             .sorted { $0.date > $1.date }
         return VStack(alignment: .leading, spacing: 0) {
             friendsClipsRow
+            if !push.enabled, !hidePushRow { turnOnRow }
             if rows.isEmpty && invites.isEmpty && waiting == 0 && privateChats.joinRequests(blocked: blocked).isEmpty
                 && joinedPeople.isEmpty && noteLinks.isEmpty {
                 // "No chats" only once the inbox was really read.
@@ -2087,7 +2109,7 @@ struct ListenView: View {
                                 .overlay(Circle().strokeBorder(palette.signal, style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
                             VStack(alignment: .leading, spacing: 1) {
                                 Text("Requests").font(.system(size: 16, weight: .semibold)).foregroundColor(palette.hiText)
-                                Text(waiting == 1 ? "1 person you don't follow" : "\(waiting) people you don't follow")
+                                Text(waiting == 1 ? "1 new person sent you a note" : "\(waiting) new people sent you notes")
                                     .font(.system(size: 13.5)).foregroundColor(palette.secondaryText)
                             }
                             Spacer()
@@ -2158,6 +2180,33 @@ struct ListenView: View {
             }
         }
         .padding(.horizontal, 14)
+    }
+
+    /// While notifications are off: without them, a note is only found by opening MiniPod.
+    private var turnOnRow: some View {
+        HStack(spacing: 0) {
+            Button { askPush = true } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "bell").font(.system(size: 17)).foregroundColor(palette.signal)
+                        .frame(width: 42, height: 42).background(Circle().fill(palette.signal.opacity(0.14)))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Turn on notifications").font(.system(size: 16, weight: .semibold)).foregroundColor(palette.hiText)
+                        Text("Know when a voice note arrives").font(.system(size: 13.5)).foregroundColor(palette.secondaryText)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            Button { hidePushRow = true } label: {
+                Image(systemName: "xmark").font(.system(size: 13, weight: .semibold)).foregroundColor(palette.secondaryText)
+                    .frame(width: 40, height: 40).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Dismiss")
+        }
+        .buttonStyle(.plain)
+        .padding(12)
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(palette.rim, lineWidth: 1))
+        .padding(.bottom, 6)
     }
 
     /// A group's picture: the same group sign for every group, so it never looks like one person's chat.
@@ -2697,6 +2746,15 @@ struct ListenView: View {
         return (chats + groups).sorted { $0.time > $1.time }.map(\.choice)
     }
 
+    /// Friends and people you follow that you have no chat with yet, by name.
+    private var sendToPeople: [MPSendToView.Choice] {
+        let follows = contactList.followedPubkeys, blocked = blockList.blockedPubkeys
+        let have = Set(privateChats.chats(follows: follows, blocked: blocked).map(\.peer))
+        return follows.union(friendList.friends).subtracting(have).subtracting(blocked).subtracting([privateChats.myPubkey])
+            .map { MPSendToView.Choice(target: .peer($0), title: privateChats.name(for: $0), subtitle: "", avatar: privateChats.avatar(for: $0)) }
+            .sorted { ($0.title.lowercased(), $0.id) < ($1.title.lowercased(), $1.id) }
+    }
+
     /// After adding people to a group: re-sends earlier notes to them, if that was chosen.
     private func shareEarlierNotes(groupId: String, people: [String], last: Int?) {
         Task {
@@ -3036,8 +3094,12 @@ struct ListenView: View {
         let action = afterSignIn
         afterSignIn = nil
         if !keyManager.isLoggedIn { pendingLink = nil; actOnInvite = false }
-        guard keyManager.isLoggedIn, let action else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { action() }
+        guard keyManager.isLoggedIn else { return }
+        if let action { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { action() } }
+        // Not on top of something they went on to open, like the recorder: Chats asks later then.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            if !showRecord, !showSearch, !showLogin, linkInvite == nil { askAboutNotificationsOnce() }
+        }
     }
 
     /// A few people from the feed to follow when the account is new. Only names with a clip

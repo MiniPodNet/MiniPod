@@ -148,16 +148,17 @@
       Off until you turn them on. While they are on, MiniPod's server keeps:
     </p>
     <ul>
-      <li>your public key (npub)</li>
+      <li>the public key (npub) of every account you're signed in to on that device</li>
       <li>your device or browser's notification token, and whether it is an iPhone, Android phone or browser</li>
       <li>when your app last checked in</li>
+      <li>on phones, a random code for each account, so tapping an alert opens the right one</li>
     </ul>
     <p>
       The server sees when an encrypted note arrives for you, but not who sent
       it or what it says. Apple, Google or your browser's notification service
       delivers the alert, which carries nothing about the note. Turning
-      notifications off or signing out removes these details (if you're
-      offline, as soon as MiniPod can reach its server). They are also
+      notifications off removes these details, and signing out of an account
+      removes that account's (if you're offline, as soon as MiniPod can reach its server). They are also
       removed if you don't open MiniPod for 30 days.
     </p>
 

@@ -41,13 +41,15 @@ import java.util.concurrent.TimeUnit
  * phone's push token is left on MiniPod's bridge with the person's npub (proved with a NIP-98
  * event). A watcher then sends an empty message when a gift-wrapped note for that npub reaches a
  * relay; this phone looks for the note itself and shows the alert. The server never sees who sent
- * it or what it says. Turning notifications off or signing out removes the token (offline: once the server is reached).
+ * it or what it says. Every account on the phone is signed up, so a note for one not in use now still
+ * alerts. Turning notifications off or signing out removes the token (offline: once the server is reached).
  */
 object PushNotifications {
     const val ENABLED_KEY = "minipod.push.enabled"
     const val ASKED_KEY = "minipod.push.asked"
     const val CHANNEL = "private_notes"
     const val EXTRA_OPEN_PRIVATE = "minipod.push.openPrivate"
+    const val EXTRA_ACCOUNT = "minipod.push.account"
 
     private const val PROJECT = "sharp-1e437"
     private const val SENDER = "119382910365"
@@ -60,6 +62,8 @@ object PushNotifications {
     var asked by mutableStateOf(false); private set
     /** Set when an alert is tapped: the app opens Private. */
     val openPrivate = MutableStateFlow(false)
+    /** The account the tapped alert was for. */
+    @Volatile var openAccount: String? = null
     /** Bumped when an alert arrives while MiniPod is open: check for new notes now. */
     val newNote = MutableStateFlow(0)
 
@@ -69,16 +73,19 @@ object PushNotifications {
     private lateinit var prefs: SharedPreferences
     private lateinit var appContext: Context
     private var signer: EventSigner? = null
-    /** The account this phone may be signed up for, kept across restarts. Set before the sign-up is
-     *  sent (it may land even if the answer is lost), so a later switch always removes it. */
-    private var registeredFor: String?
-        get() = prefs.getString(REGISTERED_FOR_KEY, null)
-        set(value) { prefs.edit().putString(REGISTERED_FOR_KEY, value).apply() }
+    /** The other accounts whose key is on this phone. */
+    @Volatile private var others: List<EventSigner> = emptyList()
+    /** The accounts this phone may be signed up for, kept across restarts. Added before the sign-up is
+     *  sent (it may land even if the answer is lost), so signing out always removes it. */
+    private var registered: Set<String>
+        // Before, one account at a time.
+        get() = prefs.getStringSet(REGISTERED_KEY, null)?.toSet() ?: setOfNotNull(prefs.getString("minipod.push.registeredFor", null))
+        set(value) { prefs.edit().putStringSet(REGISTERED_KEY, value).apply() }
     /** The token last sent to the server, for removing it when Google's can't be read (offline). */
     private var lastToken: String?
         get() = prefs.getString(LAST_TOKEN_KEY, null)
         set(value) { prefs.edit().putString(LAST_TOKEN_KEY, value).apply() }
-    private const val REGISTERED_FOR_KEY = "minipod.push.registeredFor"
+    private const val REGISTERED_KEY = "minipod.push.registered"
     private const val LAST_TOKEN_KEY = "minipod.push.lastToken"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val http = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
@@ -106,30 +113,42 @@ object PushNotifications {
         true
     }.getOrDefault(false)
 
-    /** Called whenever the signed-in person changes (null when signed out). */
-    fun configure(newSigner: EventSigner?) {
+    /** Called whenever the account in use changes (null when signed out). [accounts]: every account on
+     *  this phone; [others]: those that can sign without being the one in use. */
+    fun configure(newSigner: EventSigner?, others: List<EventSigner>, accounts: List<String>) {
         val old = signer
         signer = newSigner
-        if (old != null && old.publicKeyHex != newSigner?.publicKeyHex && registeredFor == old.publicKeyHex) {
-            registeredFor = null
-            // Only the old account's sign-up: if this one signs up meanwhile, the server keeps it.
-            scope.launch {
-                inOrder { (currentToken() ?: lastToken)?.let { remove(it, old, account = old.publicKeyHex) } }
-                // Nobody signed in now: this phone's token is retired too, so no alert can reach it
-                // even if the server never got the removal. A new one is made at the next sign-up.
-                if (newSigner == null) runCatching { FirebaseMessaging.getInstance().deleteToken().await() }.onSuccess { lastToken = null }
-            }
-        } else if (old == null && newSigner != null) {
-            // Just started: signed up last time for an account that isn't the one in use now.
-            val stale = registeredFor
-            if (stale != null && stale != newSigner.publicKeyHex) {
-                registeredFor = null
-                scope.launch { inOrder { (currentToken() ?: lastToken)?.let { remove(it, newSigner, account = stale) } } }
+        this.others = others.filter { it.publicKeyHex != newSigner?.publicKeyHex }
+        // Nobody yet at the very start: nothing is removed then.
+        val by = newSigner ?: old
+        if (by != null) {
+            val here = accounts.toSet() + setOfNotNull(newSigner?.publicKeyHex)
+            val gone = registered - here
+            registered = registered.intersect(here)
+            if (gone.isNotEmpty()) prefs.edit().also { e -> gone.forEach { e.remove("$TAG_KEY.$it"); e.remove("$INBOX_KEY.$it") } }.apply()
+            if (gone.isNotEmpty() || here.isEmpty()) scope.launch {
+                inOrder { (currentToken() ?: lastToken)?.let { t -> gone.forEach { remove(t, by, account = it) } } }
+                // No account left: this phone's token is retired too, so no alert can reach it even if
+                // the server never got the removal. A new one is made at the next sign-up.
+                if (here.isEmpty()) runCatching { FirebaseMessaging.getInstance().deleteToken().await() }.onSuccess { lastToken = null }
             }
         }
         if (newSigner != null) scope.launch { inOrder { retryRemovals(newSigner) } }
         if (enabled && newSigner != null) scope.launch { register() }
     }
+
+    // A random word for each account, known only to this phone and MiniPod's server. It comes back with
+    // an alert, which says which account to look in and which one a tap opens.
+    private const val TAG_KEY = "minipod.push.tag"
+    @Synchronized private fun tagOf(account: String): String = prefs.getString("$TAG_KEY.$account", null)
+        ?: "%016x".format(java.security.SecureRandom().nextLong()).also { prefs.edit().putString("$TAG_KEY.$account", it).apply() }
+    fun accountOf(tag: String?): String? =
+        if (tag == null) null else prefs.all.entries.firstOrNull { it.key.startsWith("$TAG_KEY.") && it.value == tag }?.key?.removePrefix("$TAG_KEY.")
+
+    /** "Turn on notifications" on the list of chats was dismissed. */
+    var rowHidden: Boolean
+        get() = prefs.getBoolean("minipod.push.rowHidden", false)
+        set(value) { prefs.edit().putBoolean("minipod.push.rowHidden", value).apply() }
 
     fun markAsked() {
         asked = true
@@ -149,9 +168,10 @@ object PushNotifications {
     fun turnOff() {
         markAsked()
         enabled = false
-        prefs.edit().putBoolean(ENABLED_KEY, false).remove(INBOX_KEY).remove(HANDLED_KEY).apply()
+        prefs.edit().putBoolean(ENABLED_KEY, false).remove(HANDLED_KEY)
+            .also { e -> prefs.all.keys.filter { it.startsWith(INBOX_KEY) }.forEach(e::remove) }.apply()
         val s = signer
-        registeredFor = null
+        registered = emptySet()
         scope.launch {
             // Offline, Google's token can't be read: the one last sent to the server is removed instead.
             val token = currentToken() ?: lastToken
@@ -193,8 +213,8 @@ object PushNotifications {
         val mine = if (enabled) currentToken() else null
         for (e in pendingOff()) {
             val (t, account) = e.split("\t", limit = 2).let { it[0] to it.getOrNull(1) }
-            // This phone's own sign-up for the account in use stays.
-            if (t == mine && (account == null || account == signer.publicKeyHex)) dropPendingOff(t, account)
+            // This phone's own sign-ups stay.
+            if (t == mine && (account == null || account == signer.publicKeyHex || account in registered || others.any { it.publicKeyHex == account })) dropPendingOff(t, account)
             else remove(t, signer, account)
         }
     }
@@ -206,16 +226,22 @@ object PushNotifications {
     /** Also called by the messaging service when Google gives this phone a new token. */
     suspend fun register(token: String? = null) {
         val t = token ?: currentToken() ?: return
+        // Google gave this phone a new token: the old one's sign-ups go.
         inOrder {
-            // Turned off, or signed out, while waiting its turn: not signed up.
-            val s = signer ?: return@inOrder
-            if (!enabled) return@inOrder
+            if (!enabled || signer == null) return@inOrder
             dropPendingOff(t)
-            // Google gave this phone a new token: the old one's sign-up goes.
             lastToken?.takeIf { it != t }?.let { addPendingOff(it) }
             lastToken = t
-            registeredFor = s.publicKeyHex
-            post("/push/register", JSONObject().put("platform", "android").put("token", t).put("env", "production"), s)
+        }
+        // The one in use goes last: it may have to wait for its signer app.
+        for (s in others + listOfNotNull(signer)) inOrder {
+            // Turned off, or signed out, while waiting its turn: not signed up.
+            val account = s.publicKeyHex
+            if (!enabled || (signer?.publicKeyHex != account && others.none { it.publicKeyHex == account })) return@inOrder
+            dropPendingOff(t, account)
+            registered = registered + account
+            post("/push/register", JSONObject().put("platform", "android").put("token", t).put("env", "production")
+                .put("multi", true).put("tag", tagOf(account)), s)
         }
     }
 
@@ -223,25 +249,22 @@ object PushNotifications {
     // from someone else's note (telling it would say who sent what). The phone works it out: by
     // opening the note, or with a signer app, by remembering that it just sent one.
     @Volatile private var lastSent = 0L
-    @Volatile private var lastFound = 0L
+    private val lastFound = java.util.concurrent.ConcurrentHashMap<String, Long>()
     fun noteSent() { lastSent = System.currentTimeMillis() }
     fun justSent() = System.currentTimeMillis() - lastSent < 15_000
-    fun markFound() { lastFound = System.currentTimeMillis() }
-    fun justFound() = System.currentTimeMillis() - lastFound < 30_000
+    fun markFound(account: String) { lastFound[account] = System.currentTimeMillis() }
+    fun justFound(account: String) = System.currentTimeMillis() - (lastFound[account] ?: 0L) < 30_000
 
-    // Kept on this phone for the alert check: the person's inbox relays (looking them up takes too
+    // Kept on this phone for the alert check: each account's inbox relays (looking them up takes too
     // long when the app was asleep) and the notes already dealt with, so none is announced twice.
     private const val INBOX_KEY = "minipod.push.inbox"
     private const val HANDLED_KEY = "minipod.push.handled"
     fun rememberInbox(pubkey: String, relays: List<String>) {
-        if (enabled) prefs.edit().putString(INBOX_KEY, (listOf(pubkey) + relays).joinToString("\n")).apply()
+        if (enabled) prefs.edit().putString("$INBOX_KEY.$pubkey", relays.joinToString("\n")).apply()
     }
-    fun inboxOf(pubkey: String): List<String> {
-        val saved = prefs.getString(INBOX_KEY, null)?.split("\n").orEmpty()
-        return if (saved.firstOrNull() == pubkey) saved.drop(1) else emptyList()
-    }
+    fun inboxOf(pubkey: String): List<String> = prefs.getString("$INBOX_KEY.$pubkey", null)?.split("\n")?.filter { it.isNotBlank() }.orEmpty()
     fun handled(): Set<String> = prefs.getString(HANDLED_KEY, null)?.split(",").orEmpty().toSet()
-    fun markHandled(ids: List<String>) {
+    @Synchronized fun markHandled(ids: List<String>) {
         if (ids.isEmpty()) return
         prefs.edit().putString(HANDLED_KEY, (handled() + ids).toList().takeLast(200).joinToString(",")).apply()
     }
@@ -276,12 +299,13 @@ object PushNotifications {
         }
     }
 
-    fun show(context: Context, text: String) {
+    /** [account]: who it's for, when known. Each account has its own alert, so one doesn't replace another's. */
+    fun show(context: Context, text: String, account: String? = null) {
         ensureChannel(context)
         val open = Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra(EXTRA_OPEN_PRIVATE, true)
-        val tap = PendingIntent.getActivity(context, 1, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            .putExtra(EXTRA_OPEN_PRIVATE, true).putExtra(EXTRA_ACCOUNT, account)
+        val tap = PendingIntent.getActivity(context, account?.hashCode() ?: 1, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_minipod)
             .setContentTitle("MiniPod")
@@ -294,7 +318,7 @@ object PushNotifications {
         // Android 13 and later ask the person first; without their yes nothing is shown.
         val allowed = android.os.Build.VERSION.SDK_INT < 33 || androidx.core.content.ContextCompat.checkSelfPermission(
             context, android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (allowed) runCatching { NotificationManagerCompat.from(context).notify(1059, notification) }
+        if (allowed) runCatching { NotificationManagerCompat.from(context).notify(account, 1059, notification) }
         newNote.value++
     }
 }

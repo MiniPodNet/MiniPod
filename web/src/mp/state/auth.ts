@@ -205,6 +205,12 @@ export const signAs = (pk: string) => (t: Template) => sign({ ...t, as: pk })
 /** Every account signed in on this device, oldest first. */
 export const accounts = (): { pubkey: string; type: Login['type'] }[] =>
   read().sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map(l => ({ pubkey: l.pubkey, type: l.type }))
+/** Every account in this browser, also those another tab keeps only for itself. */
+export const keptAccounts = (): string[] => [...new Set(stored().map(l => l.pubkey))]
+/** The accounts whose key is in this browser, for proving who they are without switching to them. */
+export const localKeys = (): { pubkey: string; secret: Uint8Array }[] => read().flatMap(l => {
+  try { return l.type === 'nsec' && l.data && 'nsec' in l.data ? [{ pubkey: l.pubkey, secret: nsecHex(l.data.nsec) }] : [] } catch { return [] }
+})
 export const signedIn = () => !!useAuth.getState().pubkey
 
 /** The private key as nsec, when it's kept here (not with a signer or an extension). */

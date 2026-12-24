@@ -424,6 +424,14 @@ class KeyManager(
     fun makePrivateSigner(): Result<net.minipod.android.core.nostr.PrivateSigner> =
         makeSigner().mapCatching { it as? net.minipod.android.core.nostr.PrivateSigner ?: throw KeyError.NotLoggedIn }
 
+    /** Signers for every account whose key is on this phone. One in a signer app isn't here: it can
+     *  only sign while it's the account in use. Waits for encrypted storage, so not on the main thread. */
+    fun localSigners(): List<net.minipod.android.core.nostr.LocalEventSigner> = saved.mapNotNull { account ->
+        val bytes = account.nsec?.let { runCatching { Nip19.decode(it) }.getOrNull() }
+            ?.let { (hrp, b) -> b.takeIf { hrp == "nsec" && it.size == 32 } } ?: return@mapNotNull null
+        net.minipod.android.core.nostr.LocalEventSigner(bytes, account.pubkey)
+    }
+
     fun currentNsec(): String? {
         if (!_isLoggedIn.value || privateKeyBytes.size != 32) return null
         return Nip19.encodeNsec(Nip19.bytesToHex(privateKeyBytes))

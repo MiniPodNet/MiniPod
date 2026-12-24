@@ -61,6 +61,7 @@ import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material.icons.outlined.Search
@@ -491,6 +492,7 @@ private fun ChatsList(area: MPPrivateArea, follows: Set<String>, player: AudioPl
     val clips = store.friendsClips(area.blocked).filter(store::isUnheard)
     Column(Modifier.padding(horizontal = 14.dp)) {
         // Above everything, so an alert about a friend's clip never leads nowhere.
+        TurnOnRow()
         clips.lastOrNull()?.let { FriendsClipsRow(store, it, clips.size) { area.onPlayFriendsClip?.invoke(it) } }
         if (clips.isEmpty() && rows.isEmpty() && invites.isEmpty() && waiting == 0 && joins.isEmpty() && askedRows.isEmpty() && joined.isEmpty() && noteLinks.isEmpty()) {
             // "No chats" only once the inbox was really read.
@@ -519,7 +521,7 @@ private fun ChatsList(area: MPPrivateArea, follows: Set<String>, player: AudioPl
                 }
                 Column(Modifier.weight(1f)) {
                     Text("Requests", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = palette.hiText)
-                    Text(if (waiting == 1) "1 person you don't follow" else "$waiting people you don't follow", fontSize = 13.5.sp, color = palette.secondaryText)
+                    Text(if (waiting == 1) "1 new person sent you a note" else "$waiting new people sent you notes", fontSize = 13.5.sp, color = palette.secondaryText)
                 }
                 Icon(Icons.Outlined.ChevronRight, null, tint = palette.secondaryText, modifier = Modifier.size(18.dp))
             }
@@ -1889,6 +1891,34 @@ private fun MPGroupInfoPage(area: MPPrivateArea, id: String, follows: Set<String
     }
 }
 
+/** While notifications are off: without them, a note is only found by opening MiniPod. */
+@Composable
+private fun TurnOnRow() {
+    val palette = LocalMPPalette.current
+    val push = net.minipod.android.core.push.PushNotifications
+    var hidden by remember { mutableStateOf(push.rowHidden) }
+    var ask by remember { mutableStateOf(false) }
+    if (ask) MPPushQuestion(onDone = { ask = false })
+    if (push.enabled || !push.available || hidden) return
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 6.dp).border(1.dp, palette.rim, RoundedCornerShape(16.dp)).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(Modifier.weight(1f).mpTap(label = "Turn on notifications") { ask = true }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(42.dp).clip(CircleShape).background(palette.signal.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.Notifications, null, tint = palette.signal, modifier = Modifier.size(19.dp))
+            }
+            Column {
+                Text("Turn on notifications", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = palette.hiText)
+                Text("Know when a voice note arrives", fontSize = 13.5.sp, color = palette.secondaryText)
+            }
+        }
+        Box(Modifier.size(40.dp).mpTap(label = "Dismiss") { push.rowHidden = true; hidden = true }, contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Close, null, tint = palette.secondaryText, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
 // ── Send to ──
 
 /**
@@ -1920,6 +1950,11 @@ private fun MPSendToPage(
             store.groups(follows, area.blocked).map { Choice("g" + it.id, it.name, peopleCount(it.members.size), null, true, it.latest?.createdAt ?: 0) })
             .sortedByDescending { it.time }
     }
+    // Friends and people you follow that you have no chat with yet, by name.
+    val people = (follows + store.friendsAndFollows - store.chats(follows, area.blocked).map { it.peer }.toSet() - area.blocked - store.myPubkey)
+        .map { Choice("p$it", store.name(it), "", store.avatar(it), false, 0L) }
+        .sortedWith(compareBy({ it.title.lowercase() }, { it.id }))
+    LaunchedEffect(follows) { store.loadProfiles((follows + store.friendsAndFollows).take(300)) }
     MPSheetPage("Send to", leading = if (link != null) "Take back" else "Cancel", onLeading = {
         // Leaving without Done: the link they just made stops working.
         link?.let { store.stopLink(it.id) }
@@ -1940,8 +1975,9 @@ private fun MPSendToPage(
                 LinearProgressIndicator(progress = { review.progress }, modifier = Modifier.weight(1f), color = palette.signal, trackColor = palette.rim)
                 Text(mpClock(note.seconds), fontSize = 14.sp, fontFamily = FontFamily.Monospace, color = palette.secondaryText)
             }
-            if (choices.isNotEmpty()) Column(Modifier.mpPanel().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                choices.forEachIndexed { i, c ->
+            @Composable
+            fun rows(list: List<Choice>) = Column(Modifier.mpPanel().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                list.forEachIndexed { i, c ->
                     if (i > 0) MPDivider()
                     val on = picked == c.id
                     Row(
@@ -1959,6 +1995,7 @@ private fun MPSendToPage(
                     }
                 }
             }
+            if (choices.isNotEmpty()) rows(choices)
             Column(Modifier.mpPanel().padding(horizontal = 12.dp, vertical = 4.dp)) {
                 SendToRow(Icons.Outlined.Search, "Someone else", onFindSomeone)
                 MPDivider()
@@ -1988,6 +2025,10 @@ private fun MPSendToPage(
                 }
             }
             Text("Anyone with the link can listen until they reply, so send it only to who it's for. It ends after 7 days.", fontSize = 13.sp, color = palette.secondaryText, modifier = Modifier.padding(horizontal = 6.dp))
+            if (people.isNotEmpty()) {
+                Text("People you follow", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = palette.secondaryText, modifier = Modifier.padding(horizontal = 6.dp))
+                rows(people)
+            }
         }
     }
 }

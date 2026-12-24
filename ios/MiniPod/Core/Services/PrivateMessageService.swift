@@ -15,13 +15,16 @@ final class PrivateMessageService {
         let arguments = ProcessInfo.processInfo.arguments
         if let i = arguments.firstIndex(of: "-mpOnlyRelay"), let relay = arguments[safe: i + 1] { return [relay] }
         #endif
-        // auth.nostr1.com serves private notes only to the person they're for (NIP-42 login).
         // relay.0xchat.com was here until 29 Nov 2026; its address no longer exists.
-        return ["wss://auth.nostr1.com", "wss://relay.damus.io", "wss://nos.lol"]
+        return ["wss://relay.primal.net", "wss://relay.damus.io", "wss://nos.lol"]
     }
 
     /// Lists MiniPod published as the default before; a user still on one gets the new default.
-    private static let oldDefaultInboxRelays: Set<String> = ["wss://relay.damus.io", "wss://nos.lol", "wss://relay.0xchat.com"]
+    /// (auth.nostr1.com closed for good in December 2026.)
+    private static let oldDefaultInboxRelays: [Set<String>] = [
+        ["wss://relay.damus.io", "wss://nos.lol", "wss://relay.0xchat.com"],
+        ["wss://auth.nostr1.com", "wss://relay.damus.io", "wss://nos.lol"]
+    ]
 
     enum SendError: LocalizedError, Equatable {
         case tooManyPeople
@@ -144,7 +147,7 @@ final class PrivateMessageService {
     /// The user's own inbox; publishes the default list first if they have none, so replies can reach them.
     func ensureOwnInbox(signer: EventSigner) async -> [String] {
         let existing = await inboxRelays(for: signer.publicKey)
-        if !existing.isEmpty, Set(existing) != Self.oldDefaultInboxRelays { return Self.withDefaults(existing) }
+        if !existing.isEmpty, !Self.oldDefaultInboxRelays.contains(Set(existing)) { return Self.withDefaults(existing) }
         // Not waited for, and asked once per launch: a signer app may want the person's yes first.
         let first = inboxCacheLock.withLock { announcedInbox.insert(signer.publicKey).inserted }
         if first {

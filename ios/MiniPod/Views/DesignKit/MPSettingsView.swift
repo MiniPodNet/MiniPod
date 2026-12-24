@@ -984,5 +984,5 @@ enum LocalDataEraser {
 /// What notifications share, said the same way in the question and in Settings.
 enum MPPushText {
     static let question = "Get notified of new notes?"
-    static let footnote = "MiniPod's server will know your npub is on this phone and when a note arrives for you. It never sees who sent it or what it says. Turning this off removes it."
+    static let footnote = "Works for every account on this phone. MiniPod's server will know their npubs and when a note arrives for one of them. It never sees who sent it or what it says. Turning this off removes them."
 }

@@ -63,6 +63,8 @@ final class PrivateChatStore: ObservableObject {
     @Published var marmotGroups: [String: String] = [:]
     /// Requests to join your groups (from links you made) you said "Not now" to or answered.
     @Published var doneJoins: Set<String> = []
+    /// The newest note from someone new, or invite to a group, that was there when Chats was last opened.
+    @Published private(set) var newPeopleSeenAt = 0
     /// Groups you asked to join from someone's link, by the link's group reference.
     struct Asked: Codable, Equatable { let name: String; let from: String; let at: Int }
     @Published var asked: [String: Asked] = [:]
@@ -171,6 +173,23 @@ final class PrivateChatStore: ObservableObject {
     func requests(follows: Set<String>, blocked: Set<String>) -> [Conversation] {
         guard !onlyPeopleIFollow else { return [] }
         return conversations(follows: follows, blocked: blocked).filter { isRequest($0, follows: follows) }
+    }
+
+    /// Notes from people you don't follow and invites to groups that came since Chats was last opened,
+    /// for the dot on Chats: someone new here follows nobody yet, so a friend's first note lands there.
+    func newPeopleCount(follows: Set<String>, blocked: Set<String>) -> Int {
+        newPeopleTimes(follows: follows, blocked: blocked).filter { $0 > newPeopleSeenAt }.count
+    }
+
+    func markNewPeopleSeen(follows: Set<String>, blocked: Set<String>) {
+        guard let newest = newPeopleTimes(follows: follows, blocked: blocked).max(), newest > newPeopleSeenAt else { return }
+        newPeopleSeenAt = newest
+        persist()
+    }
+
+    private func newPeopleTimes(follows: Set<String>, blocked: Set<String>) -> [Int] {
+        requests(follows: follows, blocked: blocked).map(\.latest.createdAt)
+            + groupInvites(follows: follows, blocked: blocked).compactMap { $0.latest?.createdAt }
     }
 
     func conversation(with peer: String) -> Conversation? {
@@ -786,6 +805,7 @@ final class PrivateChatStore: ObservableObject {
         marmotGroups = stored["marmotGroups"] as? [String: String] ?? [:]
         deletedClips = Set(stored["deletedClips"] as? [String] ?? [])
         doneJoins = Set(stored["doneJoins"] as? [String] ?? [])
+        newPeopleSeenAt = stored["newPeopleSeenAt"] as? Int ?? 0
         asked = (stored["asked"] as? Data).flatMap { try? JSONDecoder().decode([String: Asked].self, from: $0) } ?? [:]
         linkNotes = (stored["linkNotes"] as? Data).flatMap { try? JSONDecoder().decode([LinkNote].self, from: $0) } ?? []
         messages = (messages.filter { !$0.fromInvite } + linkNotes.map(linkMessage)).sorted { $0.createdAt > $1.createdAt }
@@ -812,6 +832,7 @@ final class PrivateChatStore: ObservableObject {
             "marmotGroups": marmotGroups,
             "deletedClips": Array(deletedClips),
             "doneJoins": Array(doneJoins.suffix(500)),
+            "newPeopleSeenAt": newPeopleSeenAt,
             "asked": (try? JSONEncoder().encode(asked)) ?? Data(),
             "linkNotes": (try? JSONEncoder().encode(linkNotes.suffix(200))) ?? Data(),
             "localGroups": (try? JSONEncoder().encode(localGroups)) ?? Data()

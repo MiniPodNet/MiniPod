@@ -8,7 +8,8 @@ import UIKit
 // Off until the person turns them on. When on, the phone's push token is left on MiniPod's bridge
 // with the person's npub (proved with a NIP-98 event). A watcher then sends an empty alert, "New
 // private note", when a gift-wrapped note for that npub reaches a relay. The server never sees who
-// sent it or what it says. Turning notifications off or signing out removes the token (offline: once the server is reached).
+// sent it or what it says. Every account on the phone is signed up, so a note for one not in use now
+// still alerts. Turning notifications off or signing out removes the token (offline: once the server is reached).
 
 @MainActor
 final class PushNotifications: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
@@ -30,6 +31,8 @@ final class PushNotifications: NSObject, ObservableObject, UNUserNotificationCen
     /// An alert was tapped and the chats aren't open yet. Tapping one often starts the app, long
     /// before there is a screen to open them.
     var openPrivateWaiting = false
+    /// The account the tapped alert was for.
+    var openAccount: String?
 
     /// This phone's token: the one Apple gave this launch, else the one last sent to the server
     /// (so a removal works before Apple answers, or offline).
@@ -38,14 +41,21 @@ final class PushNotifications: NSObject, ObservableObject, UNUserNotificationCen
         set { UserDefaults.standard.set(newValue, forKey: Self.lastTokenKey) }
     }
     private var signer: EventSigner?
-    /// The account this phone may be signed up for, kept across restarts. Set before the sign-up is
-    /// sent (it may land even if the answer is lost), so a later switch always removes it.
-    private var registeredFor: String? {
-        get { UserDefaults.standard.string(forKey: Self.registeredForKey) }
-        set { UserDefaults.standard.set(newValue, forKey: Self.registeredForKey) }
+    /// The other accounts whose key is on this phone.
+    private var others: [EventSigner] = []
+    /// The accounts this phone may be signed up for, kept across restarts. Added before the sign-up is
+    /// sent (it may land even if the answer is lost), so signing out always removes it.
+    private var registered: Set<String> {
+        get {
+            if let list = UserDefaults.standard.stringArray(forKey: Self.registeredKey) { return Set(list) }
+            // Before, one account at a time.
+            return Set([UserDefaults.standard.string(forKey: "minipod.push.registeredFor")].compactMap { $0 })
+        }
+        set { UserDefaults.standard.set(Array(newValue), forKey: Self.registeredKey) }
     }
     private static let lastTokenKey = "minipod.push.lastToken"
-    private static let registeredForKey = "minipod.push.registeredFor"
+    private static let registeredKey = "minipod.push.registered"
+    nonisolated private static let activeKey = "minipod.push.active"
 
     private override init() {
         super.init()
@@ -60,29 +70,56 @@ final class PushNotifications: NSObject, ObservableObject, UNUserNotificationCen
         return c.url
     }
 
-    /// Called whenever the signed-in person changes (nil when signed out).
-    func configure(signer newSigner: EventSigner?) {
+    /// Called whenever the account in use changes (nil when signed out). `accounts`: every account on
+    /// this phone; `others`: those that can sign without being the one in use.
+    func configure(signer newSigner: EventSigner?, others: [EventSigner], accounts: [String]) {
         let old = signer
         signer = newSigner
-        if let old, old.publicKey != newSigner?.publicKey, let token, registeredFor == old.publicKey {
-            registeredFor = nil
-            // Only the old account's sign-up: if this one signs up meanwhile, the server keeps it.
-            remove(token, signer: old, account: old.publicKey)
-            // Nobody signed in now: Apple retires this phone's token too, so no alert can reach it
-            // even if the server never got the removal. A new one comes with the next sign-up.
-            if newSigner == nil {
+        self.others = others
+        UserDefaults.standard.set(newSigner?.publicKey, forKey: Self.activeKey)
+        // Nobody yet at a start with the phone locked: nothing is removed then.
+        if let by = newSigner ?? old {
+            let here = Set(accounts + [newSigner?.publicKey].compactMap { $0 })
+            let gone = registered.subtracting(here)
+            registered = registered.intersection(here)
+            for account in gone {
+                Self.forgetTag(account)
+                if let token { remove(token, signer: by, account: account) }
+            }
+            // No account left: Apple retires this phone's token too, so no alert can reach it even if
+            // the server never got the removal. A new one comes with the next sign-up.
+            if here.isEmpty {
                 #if canImport(UIKit)
                 UIApplication.shared.unregisterForRemoteNotifications()
                 #endif
             }
-        } else if old == nil, let newSigner, let stale = registeredFor, stale != newSigner.publicKey, let token {
-            // Just started: signed up last time for an account that isn't the one in use now.
-            registeredFor = nil
-            remove(token, signer: newSigner, account: stale)
         }
         if let newSigner { retryRemovals(signer: newSigner) }
         guard enabled, newSigner != nil else { return }
         Task { await refreshPermissionAndRegister() }
+    }
+
+    private func isHere(_ account: String) -> Bool {
+        signer?.publicKey == account || others.contains { $0.publicKey == account } || registered.contains(account)
+    }
+
+    // A random word for each account, known only to this phone and MiniPod's server. It comes back with
+    // an alert, so a tap opens the account the note was for.
+    nonisolated private static let tagsKey = "minipod.push.tags"
+    nonisolated private static var tags: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: tagsKey) as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: tagsKey) }
+    }
+    private static func tag(for account: String) -> String {
+        if let known = tags[account] { return known }
+        let new = String(format: "%016llx", UInt64.random(in: .min ... .max))
+        tags[account] = new
+        return new
+    }
+    private static func forgetTag(_ account: String) { tags[account] = nil }
+    nonisolated private static func account(of notification: UNNotification) -> String? {
+        guard let tag = notification.request.content.userInfo["a"] as? String else { return nil }
+        return tags.first { $0.value == tag }?.key
     }
 
     /// The person said yes: ask iOS, then register.
@@ -98,8 +135,8 @@ final class PushNotifications: NSObject, ObservableObject, UNUserNotificationCen
     func turnOff() {
         markAsked()
         setEnabled(false)
+        registered = []
         if let token, let signer {
-            registeredFor = nil
             remove(token, signer: signer)
         } else if let token {
             // Signed out already: removed once someone signs in again.
@@ -134,8 +171,8 @@ final class PushNotifications: NSObject, ObservableObject, UNUserNotificationCen
         for entry in waiting {
             let parts = entry.split(separator: "\t", maxSplits: 1).map(String.init)
             let t = parts[0], account = parts.count > 1 ? parts[1] : nil
-            // This phone's own sign-up for the account in use stays (it's registered again just after).
-            if enabled, t == token, account == nil || account == signer.publicKey { Self.dropPendingOff(t, account: account) }
+            // This phone's own sign-ups stay (they're made again just after).
+            if enabled, t == token, account == nil || isHere(account!) { Self.dropPendingOff(t, account: account) }
             else { remove(t, signer: signer, account: account) }
         }
     }
@@ -185,19 +222,23 @@ final class PushNotifications: NSObject, ObservableObject, UNUserNotificationCen
         // Apple gave this phone a new token: the old one's sign-up goes.
         if let old = token, old != hex { Self.addPendingOff(old) }
         token = hex
+        #if DEBUG
+        let env = "sandbox"
+        #else
+        let env = "production"
+        #endif
         guard enabled, let signer else { return }
-        let me = signer.publicKey
-        inOrder { [self] in
-            // Turned off, or another account took over, while waiting its turn: not signed up.
-            guard enabled, self.signer?.publicKey == me else { return }
-            #if DEBUG
-            let env = "sandbox"
-            #else
-            let env = "production"
-            #endif
-            Self.dropPendingOff(hex)   // on again: this token isn't waiting to be removed any more
-            registeredFor = me
-            await Self.post("/push/register", ["platform": "ios", "token": hex, "env": env], signer: signer)
+        Self.dropPendingOff(hex)   // on again: this token isn't waiting to be removed any more
+        // The one in use goes last: it may have to wait for its signer app.
+        for each in others + [signer] {
+            let account = each.publicKey
+            inOrder { [self] in
+                // Turned off, or signed out, while waiting its turn: not signed up.
+                guard enabled, self.signer?.publicKey == account || others.contains(where: { $0.publicKey == account }) else { return }
+                Self.dropPendingOff(hex, account: account)
+                registered.insert(account)
+                await Self.post("/push/register", ["platform": "ios", "token": hex, "env": env, "multi": true, "tag": Self.tag(for: account)], signer: each)
+            }
         }
     }
 
@@ -236,12 +277,16 @@ final class PushNotifications: NSObject, ObservableObject, UNUserNotificationCen
                                             withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         Task { @MainActor in NotificationCenter.default.post(name: Self.newNote, object: nil) }
         // Chats check for new notes either way; only the banner is skipped.
-        completionHandler(Self.justSent ? [] : [.banner, .sound, .list])
+        // (One for another account on this phone isn't the copy of what was just sent.)
+        let account = Self.account(of: notification), active = UserDefaults.standard.string(forKey: Self.activeKey)
+        completionHandler(Self.justSent && (account == nil || account == active) ? [] : [.banner, .sound, .list])
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
+        let account = Self.account(of: response.notification)
         Task { @MainActor in
+            Self.shared.openAccount = account
             Self.shared.openPrivateWaiting = true
             NotificationCenter.default.post(name: Self.openPrivate, object: nil)
             NotificationCenter.default.post(name: Self.newNote, object: nil)

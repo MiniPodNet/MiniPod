@@ -6,7 +6,7 @@ import secp256k1
 // to every relay the app is connected to. DirectRelay opens short-lived connections to the
 // relays named, does one publish or one query, and closes them again.
 //
-// Many inbox relays (auth.nostr1.com, inbox.nostr.wine…) ask the client to log in first
+// Many inbox relays (inbox.nostr.wine, for one) ask the client to log in first
 // (NIP-42). DirectRelay answers the relay's challenge and then repeats the publish or query:
 // - publishing logs in with a fresh throwaway key, so the relay never learns who sent the note;
 // - reading the user's own inbox logs in as the user, so those relays hand the notes to them only.

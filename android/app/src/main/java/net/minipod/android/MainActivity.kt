@@ -68,6 +68,7 @@ class MainActivity : FragmentActivity() {
             intent.data = null
         }
         if (intent?.getBooleanExtra(net.minipod.android.core.push.PushNotifications.EXTRA_OPEN_PRIVATE, false) == true) {
+            net.minipod.android.core.push.PushNotifications.openAccount = intent.getStringExtra(net.minipod.android.core.push.PushNotifications.EXTRA_ACCOUNT)
             net.minipod.android.core.push.PushNotifications.openPrivate.value = true
         }
     }

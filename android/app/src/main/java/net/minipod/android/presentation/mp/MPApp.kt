@@ -257,7 +257,9 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
     var askPush by remember { mutableStateOf(false) }
     var resumeAfterTalk by remember { mutableStateOf(false) }
     LaunchedEffect(pubkey, signedIn) {
-        net.minipod.android.core.push.PushNotifications.configure(if (signedIn) keyManager.makeSigner().getOrNull() else null)
+        val others = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { keyManager.localSigners() }
+        net.minipod.android.core.push.PushNotifications.configure(
+            if (signedIn) keyManager.makeSigner().getOrNull() else null, others, keyManager.accountPubkeys.value)
     }
     val pushNewNote by net.minipod.android.core.push.PushNotifications.newNote.collectAsState()
     LaunchedEffect(pushNewNote) { if (pushNewNote > 0) privateArea.refresh(force = true) }
@@ -266,10 +268,18 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
         tab == "listen" && listenMode == null && !showRecord && !(signedIn && net.minipod.android.core.push.PushNotifications.openPrivate.value) &&
             net.minipod.android.core.nostr.AppLink.pending.value.let { it !is net.minipod.android.core.nostr.AppLink.Person && it !is net.minipod.android.core.nostr.AppLink.Invite && !(it is net.minipod.android.core.nostr.AppLink.Short && it.link.kind != net.minipod.android.core.ShortLink.Kind.Clip) }
     }
-    LaunchedEffect(pushOpenPrivate, signedIn) {
+    LaunchedEffect(pushOpenPrivate, signedIn, pubkey) {
         if (pushOpenPrivate && signedIn) {
+            // For another account on this phone: that one first. Once it's in use this runs again.
+            val account = net.minipod.android.core.push.PushNotifications.openAccount
+            net.minipod.android.core.push.PushNotifications.openAccount = null
+            if (account != null && account != pubkey && account in keyManager.accountPubkeys.value && keyManager.switchTo(account)) {
+                toasts.show("Switched to your other account", ToastType.Success)
+                return@LaunchedEffect
+            }
             net.minipod.android.core.push.PushNotifications.openPrivate.value = false
             privateArea.openPage(feedVM.audioPlayer)
+            privateArea.store.markNewPeopleSeen(follows, privateArea.blocked)
             listenMode = "chats"; tab = "chats"
         }
     }
@@ -337,7 +347,7 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
         feedVM.playFriendClip(m.id)
     }
     privateArea.onPlayFriendsClip = ::playFriendsClip
-    val chatsUnheard = if (signedIn) privateBadge + groupBadge + newFriendsClips else 0
+    val chatsUnheard = if (signedIn) privateBadge + groupBadge + newFriendsClips + privateStore.newPeopleCount(follows, privateArea.blocked) else 0
     val privatePage: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { top ->
         MPPrivatePage(
             privateArea, listenMode ?: "private", top, feedVM.audioPlayer, follows,
@@ -403,14 +413,31 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
         }
     }
 
+    /** Once, after signing in or when Chats first opens: would they like to hear about new notes? */
+    fun askAboutNotificationsOnce() {
+        val push = net.minipod.android.core.push.PushNotifications
+        if (!push.asked && !push.enabled && push.available) askPush = true
+    }
+
     /** Chats: groups and private chats in one list. */
     fun openChats() {
         openMenu = null
         privateArea.openPage(feedVM.audioPlayer)
+        privateStore.markNewPeopleSeen(follows, privateArea.blocked)
         listenMode = "chats"
         if (tab != "chats") tab = "chats"
-        val push = net.minipod.android.core.push.PushNotifications
-        if (!push.asked && !push.enabled && push.available) askPush = true
+        askAboutNotificationsOnce()
+    }
+    // After signing in here (not when MiniPod opens already signed in), unless they went on to
+    // something else, like the recorder: Chats asks later then.
+    var signInWasOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(showSignIn) {
+        if (showSignIn) signInWasOpen = true
+        else if (signInWasOpen) {
+            signInWasOpen = false
+            delay(1_500)
+            if (keyManager.isLoggedIn.value && !showRecord && !showSearch && linkInvite == null) askAboutNotificationsOnce()
+        }
     }
     val showsListenLayer = tab == "listen" || (tab == "chats" && listenMode != null)
 
@@ -504,6 +531,11 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
     LaunchedEffect(feedVM) { feedVM.bookmarkError.collect { toasts.show(it, ToastType.Error) } }
     LaunchedEffect(pubkey) { showNotifications = false; notifications.observe(pubkey) }
     LaunchedEffect(signedIn) { if (!signedIn && tab == "profile") tab = "listen" }
+    // What came while Chats was open was seen there.
+    androidx.compose.runtime.DisposableEffect(tab) {
+        val was = tab
+        onDispose { if (was == "chats") privateStore.markNewPeopleSeen(follows, privateArea.blocked) }
+    }
     LaunchedEffect(tab) {
         openMenu = null; menuPost = null; barHidden = false
         if (tab == "listen" && listenMode != null) { privateArea.close(feedVM.audioPlayer); listenMode = null }

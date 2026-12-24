@@ -103,6 +103,8 @@ class PrivateChatStore(
     val invites = net.minipod.android.core.InviteBook(context, gson)
     /** Requests to join your groups (from links you made) you said "Not now" to or answered. */
     var doneJoins by mutableStateOf<Set<String>>(emptySet()); private set
+    /** The newest note from someone new, or invite to a group, that was there when Chats was last opened. */
+    private var newPeopleSeenAt by mutableStateOf(0L)
     /** Groups you asked to join from someone's link, by the link's group reference. */
     data class Asked(val name: String, val from: String, val at: Long)
     var asked by mutableStateOf<Map<String, Asked>>(emptyMap()); private set
@@ -137,6 +139,18 @@ class PrivateChatStore(
 
     fun requests(follows: Set<String>, blocked: Set<String>) =
         if (onlyPeopleIFollow) emptyList() else conversations(blocked).filter { isRequest(it, follows) }
+
+    /** Notes from people you don't follow and invites to groups that came since Chats was last opened,
+     *  for the dot on Chats: someone new here follows nobody yet, so a friend's first note lands there. */
+    fun newPeopleCount(follows: Set<String>, blocked: Set<String>) = newPeopleTimes(follows, blocked).count { it > newPeopleSeenAt }
+
+    fun markNewPeopleSeen(follows: Set<String>, blocked: Set<String>) {
+        val newest = newPeopleTimes(follows, blocked).maxOrNull() ?: return
+        if (newest > newPeopleSeenAt) { newPeopleSeenAt = newest; persist() }
+    }
+
+    private fun newPeopleTimes(follows: Set<String>, blocked: Set<String>): List<Long> =
+        requests(follows, blocked).map { it.latest.createdAt } + groupInvites(follows, blocked).mapNotNull { it.latest?.createdAt }
 
     fun conversation(peer: String): Conversation? {
         val found = messages.filter { it.participants == setOf(myPubkey, peer) && it.groupId == null && !isFriendsClip(it) }.sortedByDescending { it.createdAt }
@@ -810,7 +824,7 @@ class PrivateChatStore(
         val mutedPeers: List<String> = emptyList(),
         val marmotGroups: Map<String, String> = emptyMap(),
         val doneJoins: List<String> = emptyList(), val asked: Map<String, Asked> = emptyMap(), val linkNotes: List<LinkNote> = emptyList(),
-        val deletedClips: List<String> = emptyList()
+        val deletedClips: List<String> = emptyList(), val newPeopleSeenAt: Long = 0L
     )
 
     private fun load() {
@@ -822,7 +836,7 @@ class PrivateChatStore(
         mutedPeers = s.mutedPeers.orEmpty().toSet()
         marmotGroups = s.marmotGroups.orEmpty()
         doneJoins = s.doneJoins.orEmpty().toSet(); asked = s.asked.orEmpty(); linkNotes = s.linkNotes.orEmpty()
-        deletedClips = s.deletedClips.orEmpty().toSet()
+        deletedClips = s.deletedClips.orEmpty().toSet(); newPeopleSeenAt = s.newPeopleSeenAt
         messages = (messages.filter { !it.fromInvite } + linkNotes.map(::linkMessage)).sortedByDescending { it.createdAt }
     }
 
@@ -851,7 +865,7 @@ class PrivateChatStore(
         if (myPubkey.isEmpty()) return
         val s = Stored(accepted.toList(), saved.toList(), heard.toList().takeLast(2000), onlyFollowState,
             acceptedGroups.toList(), leftGroups.toList(), mutedGroups.toList(), localGroups, mutedPeers.toList(), marmotGroups,
-            doneJoins.toList().takeLast(500), asked, linkNotes.takeLast(200), deletedClips.toList())
+            doneJoins.toList().takeLast(500), asked, linkNotes.takeLast(200), deletedClips.toList(), newPeopleSeenAt)
         prefs.edit().putString(storageKey, gson.toJson(s)).apply()
     }
 }

@@ -643,12 +643,37 @@ struct MPSendToView: View {
     let note: URL
     let seconds: Int
     let choices: [Choice]
+    /// Friends and people you follow, with no chat yet.
+    let people: [Choice]
     let onSend: (Target) -> Void
     let onFindSomeone: () -> Void
     let onNewGroup: () -> Void
     /// Someone not on MiniPod: makes a link that carries this note.
     var onSendLink: () async -> Void = {}
     @State private var makingLink = false
+
+    private func row(_ choice: Choice) -> some View {
+        Button { picked = choice.target } label: {
+            HStack(spacing: 12) {
+                if choice.isGroup {
+                    Image(systemName: "person.2.fill").font(.system(size: 14)).foregroundColor(palette.signal)
+                        .frame(width: 36, height: 36).background(Circle().fill(palette.signal.opacity(0.14)))
+                } else {
+                    MPAvatar(name: choice.title, imageURL: choice.avatar, size: 36)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(choice.title).foregroundColor(palette.hiText).lineLimit(1)
+                    if !choice.subtitle.isEmpty {
+                        Text(choice.subtitle).font(.system(size: 13)).foregroundColor(palette.secondaryText).lineLimit(1)
+                    }
+                }
+                Spacer()
+                Image(systemName: picked == choice.target ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 22)).foregroundColor(picked == choice.target ? palette.signal : palette.secondaryText)
+            }
+        }
+        .accessibilityAddTraits(picked == choice.target ? .isSelected : [])
+    }
 
     var body: some View {
         NavigationStack {
@@ -667,28 +692,7 @@ struct MPSendToView: View {
                 }
                 if !choices.isEmpty {
                     Section {
-                        ForEach(choices) { choice in
-                            Button { picked = choice.target } label: {
-                                HStack(spacing: 12) {
-                                    if choice.isGroup {
-                                        Image(systemName: "person.2.fill").font(.system(size: 14)).foregroundColor(palette.signal)
-                                            .frame(width: 36, height: 36).background(Circle().fill(palette.signal.opacity(0.14)))
-                                    } else {
-                                        MPAvatar(name: choice.title, imageURL: choice.avatar, size: 36)
-                                    }
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(choice.title).foregroundColor(palette.hiText).lineLimit(1)
-                                        if !choice.subtitle.isEmpty {
-                                            Text(choice.subtitle).font(.system(size: 13)).foregroundColor(palette.secondaryText).lineLimit(1)
-                                        }
-                                    }
-                                    Spacer()
-                                    Image(systemName: picked == choice.target ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 22)).foregroundColor(picked == choice.target ? palette.signal : palette.secondaryText)
-                                }
-                            }
-                            .accessibilityAddTraits(picked == choice.target ? .isSelected : [])
-                        }
+                        ForEach(choices) { row($0) }
                     }
                 }
                 Section {
@@ -711,6 +715,11 @@ struct MPSendToView: View {
                     Text("Anyone with the link can listen until they reply, so send it only to who it's for. It ends after 7 days.")
                 }
                 .foregroundColor(palette.hiText)
+                if !people.isEmpty {
+                    Section("People you follow") {
+                        ForEach(people) { row($0) }
+                    }
+                }
             }
             .scrollContentBackground(.hidden)
             .background(palette.background.ignoresSafeArea())
@@ -726,7 +735,8 @@ struct MPSendToView: View {
             }
         }
         .tint(palette.signal)
-        .presentationDetents([.medium, .large])
+        // Full height: the people you follow show without scrolling.
+        .presentationDetents([.large])
         .onDisappear { review.stop() }
     }
 }

@@ -57,6 +57,8 @@ interface Chats {
   marmotHearts: Record<string, string>
   /** Requests to join your groups (from your invite links) you said "Not now" to or answered. */
   doneJoins: Set<string>
+  /** The newest note from someone new, or invite to a group, that was there when Chats was last open. */
+  newPeopleSeenAt: number
   /** Groups you asked to join from someone's link: name and who, until they add you. */
   asked: Record<string, { name: string; from: string; at: number }>
   /** Your clips you deleted, by clip id: relays may still have the sealed note. */
@@ -64,7 +66,7 @@ interface Chats {
 }
 
 export const useChats = create<Chats>(() => ({
-  owner: '', messages: [], loading: false, loaded: false, failed: false, heard: new Set(), accepted: new Set(), localGroups: {}, acceptedGroups: new Set(), leftGroups: new Set(), mutedGroups: new Set(), open: null, sending: false, replyTo: null, waitingNote: null, hearts: {}, zaps: {}, marmotInfo: {}, marmotHearts: {}, doneJoins: new Set(), asked: {}, deletedClips: new Set(),
+  owner: '', messages: [], loading: false, loaded: false, failed: false, heard: new Set(), accepted: new Set(), localGroups: {}, acceptedGroups: new Set(), leftGroups: new Set(), mutedGroups: new Set(), open: null, sending: false, replyTo: null, waitingNote: null, hearts: {}, zaps: {}, marmotInfo: {}, marmotHearts: {}, doneJoins: new Set(), asked: {}, deletedClips: new Set(), newPeopleSeenAt: 0,
 }))
 
 const keyFor = (pk: string) => `mp2.chats.${pk}`
@@ -89,13 +91,13 @@ export function forgetMessages(pk: string) {
   if (!pk || me() === pk) return
   const saved = load<Saved | null>(keyFor(pk), null)
   if (!saved) return
-  const { heard, accepted, groups, acceptedGroups, leftGroups, mutedGroups, deletedClips } = saved
-  save(keyFor(pk), { heard, accepted, groups, acceptedGroups, leftGroups, mutedGroups, deletedClips, messages: [] } satisfies Saved)
+  const { heard, accepted, groups, acceptedGroups, leftGroups, mutedGroups, deletedClips, newPeopleSeenAt } = saved
+  save(keyFor(pk), { heard, accepted, groups, acceptedGroups, leftGroups, mutedGroups, deletedClips, newPeopleSeenAt, messages: [] } satisfies Saved)
   // If the browser won't write the shorter copy, none is kept.
   if (load<Saved | null>(keyFor(pk), null)?.messages.length) try { localStorage.removeItem(keyFor(pk)) } catch { /* private */ }
 }
 interface Saved { heard: string[]; accepted: string[]; groups: Record<string, LocalGroup>; acceptedGroups?: string[]; leftGroups?: string[]; mutedGroups?: string[]; messages: Message[]; hearts?: Record<string, string[]>; zaps?: Record<string, ChatZap>
-  doneJoins?: string[]; asked?: Chats['asked']; deletedClips?: string[]
+  doneJoins?: string[]; asked?: Chats['asked']; deletedClips?: string[]; newPeopleSeenAt?: number
   /** When the inbox was last read: the next check asks from there. Never taken from a note, whose date the sender writes. */
   checkedAt?: number }
 
@@ -108,7 +110,7 @@ function persist() {
     // Only what's needed to show the list straight away; the voice notes themselves stay encrypted on the server.
     // Marmot notes are kept by Marmot itself (in this browser's database), so they aren't saved twice.
     messages: s.messages.filter(m => m.via !== 'marmot').slice(0, 300), hearts: s.hearts, zaps: s.zaps,
-    checkedAt: lastFetch || undefined, doneJoins: [...s.doneJoins].slice(-500), asked: s.asked, deletedClips: [...s.deletedClips],
+    checkedAt: lastFetch || undefined, doneJoins: [...s.doneJoins].slice(-500), asked: s.asked, deletedClips: [...s.deletedClips], newPeopleSeenAt: s.newPeopleSeenAt,
   } satisfies Saved)
 }
 
@@ -124,7 +126,7 @@ function configure(pk: string) {
   useChats.setState({
     owner: pk, messages: saved?.messages ?? [], heard: new Set(saved?.heard ?? []), accepted: new Set(saved?.accepted ?? []),
     localGroups: saved?.groups ?? {}, acceptedGroups: new Set(saved?.acceptedGroups ?? []), leftGroups: new Set(saved?.leftGroups ?? []), mutedGroups: new Set(saved?.mutedGroups ?? []), open: null, replyTo: null, waitingNote: null, sending: (sendsUnderWay.get(pk) ?? 0) > 0, loaded: false, failed: false, loading: false, hearts: saved?.hearts ?? {}, zaps: saved?.zaps ?? {}, marmotInfo: {}, marmotHearts: {},
-    doneJoins: new Set(saved?.doneJoins ?? []), asked: saved?.asked ?? {}, deletedClips: new Set(saved?.deletedClips ?? []),
+    doneJoins: new Set(saved?.doneJoins ?? []), asked: saved?.asked ?? {}, deletedClips: new Set(saved?.deletedClips ?? []), newPeopleSeenAt: saved?.newPeopleSeenAt ?? 0,
   })
   lastFetch = saved?.checkedAt ?? 0
 }
@@ -381,7 +383,20 @@ export function isGroupInvite(g: Group, s: Chats, follows: Set<string>) {
 
 export const isUnheard = (m: Message, s: Chats) => m.sender !== s.owner && !s.heard.has(m.id) && !isNotice(m)
 
-/** For the dot on "Chats": notes in your chats and groups you haven't played. */
+/** When each request (a note from someone you don't follow) and group invite last had a note. */
+const newPeopleTimes = (s: Chats, follows: Set<string>) => [
+  ...conversations(s).filter(c => isRequest(c, s, follows)).map(c => c.messages[0].createdAt),
+  ...groups(s).filter(g => isGroupInvite(g, s, follows) && g.messages.length).map(g => g.messages[0].createdAt),
+]
+
+export function markNewPeopleSeen() {
+  const s = useChats.getState()
+  const newest = Math.max(0, ...newPeopleTimes(s, useSocial.getState().following))
+  if (newest > s.newPeopleSeenAt) { useChats.setState({ newPeopleSeenAt: newest }); persist() }
+}
+
+/** For the dot on "Chats": notes in your chats and groups you haven't played, and new people.
+ *  Someone new here follows nobody yet, so a friend's first note is a request. */
 export function useChatsUnheard(): number {
   const s = useChats()
   const follows = useSocial(x => x.following)
@@ -389,7 +404,7 @@ export function useChatsUnheard(): number {
   if (!s.owner) return 0
   const clips = friendsClips(s).filter(m => isUnheard(m, s)).length
   const fromChats = conversations(s).filter(c => !isRequest(c, s, follows)).reduce((n, c) => n + c.messages.filter(m => isUnheard(m, s)).length, 0)
-  return clips + fromChats + groups(s).filter(g => !isGroupInvite(g, s, follows) && !s.mutedGroups.has(g.id)).reduce((n, g) => n + g.messages.filter(m => isUnheard(m, s)).length, 0)
+  return clips + fromChats + newPeopleTimes(s, follows).filter(t => t > s.newPeopleSeenAt).length + groups(s).filter(g => !isGroupInvite(g, s, follows) && !s.mutedGroups.has(g.id)).reduce((n, g) => n + g.messages.filter(m => isUnheard(m, s)).length, 0)
 }
 
 // MARK: Changes

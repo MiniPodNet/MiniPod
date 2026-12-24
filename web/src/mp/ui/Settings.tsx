@@ -17,7 +17,7 @@ import { Avatar, copy, cx, Mark, Note, Spinner, Switch } from './kit'
 import { loadMemory, saveMemory, syncMemory } from '../core/ask'
 import { wipeMarmot } from '../core/marmot'
 import { forgetAccount, forgetMessages } from '../state/chats'
-import { PUSH_TEXT, turnOffPush, turnOnPush, usePush } from '../core/push'
+import { leavePush, PUSH_TEXT, turnOffPush, turnOnPush, usePush } from '../core/push'
 import { LEGAL, type LegalPage } from './legal'
 import { Legal } from './LegalPage'
 import { Sheet } from './Sheet'
@@ -66,7 +66,7 @@ function Main({ go }: { go: (p: Page) => void }) {
   const wallet = getWallet(pubkey) ? 'Connected' : getLightningAddress(pubkey) || 'Not connected'
 
   const leave = async (forget: boolean) => {
-    if (usePush.getState().on) await turnOffPush()
+    if (usePush.getState().on) await leavePush(pubkey)
     const result = await signOut()
     const gone = forget ? await forgetAccount(pubkey) : (forgetMessages(pubkey), true)
     if (result !== 'failed' && !gone) toast("Signed out, but some of this account's chats or drafts couldn't be deleted. Close other MiniPod tabs, then use Delete everything in Settings to remove them.", 'error')

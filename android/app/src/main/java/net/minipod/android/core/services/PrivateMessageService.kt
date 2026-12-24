@@ -45,9 +45,13 @@ class PrivateMessageService(
         /** The apps record and import up to 100 MB. A server (or a stranger's link) that sends more is cut off. */
         private const val LARGEST_VOICE_NOTE = 101L * 1024 * 1024
         /** Used when the user hasn't published an inbox list yet. */
-        val DEFAULT_INBOX_RELAYS = listOf("wss://auth.nostr1.com", "wss://relay.damus.io", "wss://nos.lol")
-        /** A list MiniPod published as the default before; a user still on it gets the new default. */
-        private val OLD_DEFAULT_INBOX_RELAYS = setOf("wss://relay.damus.io", "wss://nos.lol", "wss://relay.0xchat.com")
+        val DEFAULT_INBOX_RELAYS = listOf("wss://relay.primal.net", "wss://relay.damus.io", "wss://nos.lol")
+        /** Lists MiniPod published as the default before; a user still on one gets the new default.
+         *  (auth.nostr1.com closed for good in December 2026.) */
+        private val OLD_DEFAULT_INBOX_RELAYS = listOf(
+            setOf("wss://relay.damus.io", "wss://nos.lol", "wss://relay.0xchat.com"),
+            setOf("wss://auth.nostr1.com", "wss://relay.damus.io", "wss://nos.lol")
+        )
 
         /**
          * An inbox list plus MiniPod's default inbox relays. Lists made by other apps often name
@@ -113,7 +117,7 @@ class PrivateMessageService(
 
     private suspend fun findOrPublishOwnInbox(signer: EventSigner): List<String> {
         val existing = inboxRelays(signer.publicKeyHex)
-        if (existing.isNotEmpty() && existing.toSet() != OLD_DEFAULT_INBOX_RELAYS) return withDefaults(existing)
+        if (existing.isNotEmpty() && existing.toSet() !in OLD_DEFAULT_INBOX_RELAYS) return withDefaults(existing)
         // Not waited for, and asked once per launch: a signer app may want the person's yes first.
         if (announcedInbox.add(signer.publicKeyHex)) {
             background.launch { runCatching { publishInboxRelays(DEFAULT_INBOX_RELAYS, signer) }.also { timber.log.Timber.d("[Private] inbox announced: %s", it) } }

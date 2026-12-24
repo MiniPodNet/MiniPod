@@ -540,6 +540,29 @@ async function fs(method, docPath, fields) {
   return method === 'DELETE' ? {} : r.json();
 }
 const str = (v) => ({ stringValue: String(v) });
+// One sign-up per account on a device. Apps before December 2026 had one per device, named by the token alone.
+const deviceDoc = (token, pubkey) => `minipod_push_devices/${sha256hex(pubkey ? `${token}\n${pubkey}` : token)}`;
+const MAX_ACCOUNTS = 20; // on one device
+/** Every sign-up made with this device's token: [{ doc, pubkey, updated }]. */
+async function signUpsOf(token) {
+  const r = await fetch(`${FS}:runQuery`, {
+    method: 'POST', headers: { authorization: `Bearer ${await googleToken()}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ structuredQuery: { from: [{ collectionId: 'minipod_push_devices' }], limit: 50,
+      where: { fieldFilter: { field: { fieldPath: 'token' }, op: 'EQUAL', value: str(token) } } } }),
+  });
+  if (!r.ok) throw new Error(`firestore ${r.status}`);
+  return (await r.json()).filter((x) => x.document).map(({ document: d }) => ({
+    doc: `minipod_push_devices/${d.name.split('/').pop()}`, pubkey: d.fields?.pubkey?.stringValue, updated: Number(d.fields?.updated?.integerValue) || 0,
+  }));
+}
+/** Keeps a sign-up from being forgotten (30 days), only if it's still there. */
+async function renew(doc) {
+  const r = await fetch(`${FS}/${doc}?updateMask.fieldPaths=updated&currentDocument.exists=true`, {
+    method: 'PATCH', headers: { authorization: `Bearer ${await googleToken()}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ fields: { updated: { integerValue: String(Date.now()) } } }),
+  });
+  if (!r.ok && r.status !== 404 && r.status !== 400 && r.status !== 409) throw new Error(`firestore ${r.status}`);
+}
 const WEB_PUSH_HOSTS = [/^fcm\.googleapis\.com$/, /^updates\.push\.services\.mozilla\.com$/, /^web\.push\.apple\.com$/, /\.notify\.windows\.com$/];
 function webPushEndpoint(token) {
   try {
@@ -574,20 +597,32 @@ function pushRequest(path, req, res) {
         // A browser's token is its push subscription. Only the big browser push services are
         // accepted, so the watcher never posts anywhere else.
         if (platform === 'web' && !webPushEndpoint(token)) return reply(400, { error: 'bad token' });
-        await fs('PATCH', `minipod_push_devices/${sha256hex(token)}`, {
+        const multi = input.multi === true;
+        const mine = deviceDoc(token, multi && pubkey);
+        const others = (await signUpsOf(token)).filter((d) => d.doc !== mine);
+        if (multi && others.length >= MAX_ACCOUNTS) return reply(400, { error: 'too many accounts' });
+        await fs('PATCH', mine, {
           pubkey: str(pubkey), platform: str(platform), token: str(token), env: str(envName),
           updated: { integerValue: String(Date.now()) },
+          // The app's own random word for this account, sent back with an alert so a tap opens the right one.
+          ...(multi && /^[0-9a-f]{16}$/.test(input.tag) ? { tag: str(input.tag) } : {}),
         });
+        for (const d of others) {
+          // An older app has one account per device; and its sign-up makes way for the newer kind.
+          if (!multi || d.doc === deviceDoc(token)) await fs('DELETE', d.doc);
+          // The device is in use, so its other accounts stay signed up: one with a signer app can't renew by itself.
+          else if (Date.now() - d.updated > 86_400_000) await renew(d.doc);
+        }
         return reply(200, { ok: true });
       }
       if (path === '/push/unregister') {
         if (typeof input.token !== 'string') return reply(400, { error: 'bad token' });
         // The token is this device's own secret address, so holding it is proof enough to remove it,
         // whichever account signs: an app that switched accounts, or retries later, can still say "off".
-        const doc = `minipod_push_devices/${sha256hex(input.token)}`;
-        // With an account named, only that account's sign-up goes: a removal that arrives late can't
-        // cancel the sign-up of the account that took over on this device since.
+        const doc = deviceDoc(input.token);
+        // With an account named, only that account's sign-up goes; the others on this device stay.
         if (typeof input.pubkey === 'string') {
+          await fs('DELETE', deviceDoc(input.token, input.pubkey));
           const found = await fs('GET', doc);
           if (!found || found.fields?.pubkey?.stringValue !== input.pubkey) return reply(200, { ok: true });
           const gone = await fetch(`${FS}/${doc}?currentDocument.updateTime=${encodeURIComponent(found.updateTime)}`, {
@@ -597,7 +632,7 @@ function pushRequest(path, req, res) {
           if (!gone.ok && gone.status !== 404 && gone.status !== 400 && gone.status !== 409) throw new Error(`firestore ${gone.status}`);
           return reply(200, { ok: true });
         }
-        await fs('DELETE', doc);
+        for (const d of await signUpsOf(input.token)) await fs('DELETE', d.doc);
         return reply(200, { ok: true });
       }
       // Older apps still tell us which note is their own copy. That would say who sent it, so it's

@@ -1,5 +1,5 @@
 // Profiles (kind 0), loaded in batches and kept on the device so names show at once.
-import { useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { Kind, MINIPICKS_OWNER, npubOf, PRIMAL_STATS_PUBKEY, publicHttps, shortNpub, type NostrEvent } from '../core/nostr'
 import { pool, searchPool } from '../core/relays'
 import { load, save } from '../core/storage'
@@ -87,6 +87,18 @@ export function useProfile(pubkey: string): Profile | undefined {
     },
     () => people.get(pubkey),
   )
+}
+
+/** Draws again when any of these people's names or pictures arrive. */
+export function usePeople(pubkeys: string[]) {
+  const [, redraw] = useState(0)
+  const key = pubkeys.join()
+  useEffect(() => {
+    const l = () => redraw(n => n + 1)
+    const ids = key ? key.split(',') : []
+    for (const pk of ids) { if (!listeners.has(pk)) listeners.set(pk, new Set()); listeners.get(pk)!.add(l) }
+    return () => { for (const pk of ids) listeners.get(pk)?.delete(l) }
+  }, [key])
 }
 
 export function usePerson(pubkey: string, fallback?: { name?: string; avatar?: string }) {

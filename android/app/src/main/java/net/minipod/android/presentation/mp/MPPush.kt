@@ -13,13 +13,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import net.minipod.android.core.push.PushNotifications
+import net.minipod.android.presentation.components.LocalToastStore
+import net.minipod.android.presentation.components.ToastType
 
 // Notifications for new private and group notes: the one-time question and the switch's action.
 // Mirrors iOS MPPushText and the alert in ListenView.
 
 object MPPushText {
     const val QUESTION = "Get notified of new notes?"
-    const val FOOTNOTE = "MiniPod's server will know your npub is on this phone and when a note arrives for you. It never sees who sent it or what it says. Turning this off removes it."
+    const val FOOTNOTE = "Works for every account on this phone. MiniPod's server will know their npubs and when a note arrives for one of them. It never sees who sent it or what it says. Turning this off removes them."
     const val NO_PLAY_SERVICES = "Alerts need Google Play services, which this phone doesn't have. New notes show when you open MiniPod."
 }
 
@@ -30,8 +32,10 @@ private fun canNotify(context: Context) = Build.VERSION.SDK_INT < 33 ||
 @Composable
 fun rememberTurnOnNotifications(done: () -> Unit = {}): () -> Unit {
     val context = LocalContext.current
+    val toasts = LocalToastStore.current
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) PushNotifications.turnOn() else PushNotifications.markAsked()
+        if (granted) PushNotifications.turnOn()
+        else { PushNotifications.markAsked(); toasts.show("Allow notifications for MiniPod in your phone's Settings", ToastType.Info) }
         done()
     }
     return {
@@ -40,7 +44,7 @@ fun rememberTurnOnNotifications(done: () -> Unit = {}): () -> Unit {
     }
 }
 
-/** Asked once, the first time someone opens Private or Groups. */
+/** Asked once, after signing in or when Chats first opens; also from "Turn on notifications" there. */
 @Composable
 fun MPPushQuestion(onDone: () -> Unit) {
     val turnOn = rememberTurnOnNotifications(onDone)

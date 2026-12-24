@@ -5,7 +5,7 @@ import { feedPlayer } from '../core/player'
 import { pubkeyFrom } from '../core/nostr'
 import { dropPendingInvite, isInviteLink, keepPendingInvite, openInviteLink, peekPendingInvite, tidyInvites } from '../core/invite'
 import { LinkError, openClipLink, openPersonLink, readShortLink } from '../core/links'
-import { openChat, startChats, useChats, useChatsUnheard } from '../state/chats'
+import { markNewPeopleSeen, openChat, startChats, useChats, useChatsUnheard } from '../state/chats'
 import { AskPage } from './Ask'
 import { ChatsPage } from './Chats'
 import { openSheet, toast, useApp, type Tab } from '../state/app'
@@ -98,6 +98,8 @@ export function MiniPodApp() {
   const pubkey = useAuth(s => s.pubkey)
   const unread = useNotifications(s => s.unread)
   const chatsUnheard = useChatsUnheard()
+  // Seen on opening Chats, and on leaving it for what came meanwhile.
+  useEffect(() => { if (tab !== 'chats') return; markNewPeopleSeen(); return markNewPeopleSeen }, [tab])
 
   useEffect(begin, [])
   useThemeColor(style)

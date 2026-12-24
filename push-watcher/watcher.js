@@ -25,7 +25,7 @@ const APNS_SECRET = process.env.APNS_SECRET || 'apns-key';
 const VAPID_SECRET = process.env.VAPID_SECRET || 'vapid-key';
 const VAPID_SUBJECT = process.env.VAPID_SUBJECT || 'https://minipod.net';
 // Where MiniPod delivers private notes when someone has no inbox list (same as the apps).
-const DEFAULT_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://auth.nostr1.com'];
+const DEFAULT_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net'];
 const LOOKUP_RELAYS = ['wss://relay.damus.io', 'wss://nos.lol', 'wss://purplepag.es'];
 const MAX_RELAYS = 40;
 const QUIET_MS = 8000;           // at most one alert per person per 8 seconds
@@ -243,6 +243,9 @@ async function deliver(pk) {
   }
 }
 
+// The app's own random word for the account a note is for, so a tap opens that one. It says nothing to Apple or Google.
+const accountTag = (d) => (/^[0-9a-f]{16}$/.test(d.tag || '') ? { a: d.tag } : {});
+
 // Apple: a visible alert with fixed words, the same for every note.
 let apnsKey = null;
 let apnsJwt = { value: '', at: 0 };
@@ -282,7 +285,7 @@ async function apns(d) {
   return second === 'lost' ? false : second;
 }
 function apnsOnce(d, id) {
-  const payload = { aps: { alert: { title: 'MiniPod', body: 'New private note' }, sound: 'default', 'thread-id': 'private' } };
+  const payload = { aps: { alert: { title: 'MiniPod', body: 'New private note' }, sound: 'default', 'thread-id': 'private' }, ...accountTag(d) };
   return new Promise((resolve) => {
     const session = apnsSession(d.env);
     let done = false;
@@ -311,10 +314,10 @@ function apnsOnce(d, id) {
   });
 }
 
-// Google: an empty data message. It only wakes the Android app, which checks its own relays for
+// Google: a data message with nothing about the note. It only wakes the Android app, which checks its own relays for
 // the note and shows the alert itself.
 async function fcm(d) {
-  const data = { check: '1' };
+  const data = { check: '1', ...accountTag(d) };
   const r = await fetch(`https://fcm.googleapis.com/v1/projects/${PROJECT}/messages:send`, {
     method: 'POST',
     headers: { authorization: `Bearer ${await googleToken()}`, 'content-type': 'application/json' },

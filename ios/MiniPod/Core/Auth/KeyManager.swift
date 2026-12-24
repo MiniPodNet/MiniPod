@@ -383,6 +383,16 @@ final class KeyManager: ObservableObject {
         return LocalEventSigner(privateKeyBytes: privateKeyBytes, publicKeyHex: publicKeyHex)
     }
 
+    /// Signers for the other accounts whose key is on this phone. One in a signer app isn't here: it
+    /// can only sign while it's the account in use.
+    func otherSigners() -> [EventSigner] {
+        saved.compactMap { account in
+            guard account.pubkey != publicKeyHex, let nsec = account.nsec, validateNsec(nsec),
+                  let decoded = try? NIP19.decode(nsec), let bytes = try? NIP19.hexToBytes(decoded.hex) else { return nil }
+            return LocalEventSigner(privateKeyBytes: bytes, publicKeyHex: account.pubkey)
+        }
+    }
+
     /// The user's key for private notes: signs and encrypts. Both the key on the phone and a
     /// signer app can do this.
     func makePrivateSigner() throws -> PrivateSigner {

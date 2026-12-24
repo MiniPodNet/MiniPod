@@ -2,7 +2,7 @@
 // (NIP-17). The list, the welcome, one conversation as speech bubbles, and the hold-to-talk bar.
 // Mirrors iOS MPPrivateView.swift and Android MPPrivate.kt.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Heart, Link2, Lock, Mic, Pause, Play, Plus, Reply, Search, Send, Square, Trash2, Users, X, Zap } from 'lucide-react'
+import { Bell, ChevronLeft, ChevronRight, Heart, Link2, Lock, Mic, Pause, Play, Plus, Reply, Search, Send, Square, Trash2, Users, X, Zap } from 'lucide-react'
 import { getWallet, WalletPending } from '../core/zap'
 import { age, clock, now, npubOf, pubkeyFrom, shortNpub } from '../core/nostr'
 import { INVITE_PREFIX } from '../core/marmot'
@@ -17,11 +17,14 @@ import {
 } from '../state/chats'
 import { playFriendClip } from '../state/feed'
 import { useFriends } from '../state/friends'
-import { nameOf, profileOf, searchPeople, usePerson, want, type Profile } from '../state/people'
+import { nameOf, profileOf, searchPeople, usePeople, usePerson, want, type Profile } from '../state/people'
 import { useSocial } from '../state/social'
+import { blocked } from '../state/lists'
 import { Avatar, cx, ICONS, Spinner, Switch, type Action } from './kit'
 import { Bars, useRecorder } from './mic'
 import { Sheet } from './Sheet'
+import { needsHomeScreen, PUSH_TEXT, pushSupported, turnOnPush, usePush } from '../core/push'
+import { load, save } from '../core/storage'
 import { groupMessage, noteMessage, ShareMeButton, shareText, ShareReady } from './LinkInvite'
 import { groupInvites, groupLink, makeNoteLink, NOTE_DAYS, stopGroupInvites, stopInvite, waitingNoteLinks, type Made } from '../core/invite'
 import { addFriends } from '../state/friends'
@@ -83,6 +86,7 @@ function ChatsList() {
   const fresh = catchUpCount(s, follows)
   return (
     <div className="col stack" style={{ padding: '6px 16px 130px', gap: 10, minHeight: '100%' }}>
+      <TurnOnRow />
       {empty ? <Welcome loading={s.loading && !s.loaded} failed={s.failed && !s.loaded} /> : <>
         {fresh > 0 && (
           // Plays your new private notes, then group notes, one after another.
@@ -98,7 +102,7 @@ function ChatsList() {
         {requests.length > 0 && (
           <button type="button" className="chatrow press" onClick={() => openSheet({ type: 'chatRequests' })}>
             <span className="groupicon" style={{ width: 44, height: 44 }}><Mic size={20} /></span>
-            <span className="grow stack" style={{ gap: 2, textAlign: 'left' }}><b>Requests</b><span className="dim one" style={{ fontSize: 13.5 }}>{requests.length} from people you don't follow</span></span>
+            <span className="grow stack" style={{ gap: 2, textAlign: 'left' }}><b>Requests</b><span className="dim one" style={{ fontSize: 13.5 }}>{requests.length === 1 ? '1 new person sent you a note' : `${requests.length} new people sent you notes`}</span></span>
           </button>
         )}
         {joins.map(j => <JoinCard key={'j' + j.m.id} m={j.m} g={j.group} />)}
@@ -111,6 +115,30 @@ function ChatsList() {
         {rows.map(r => r.chat ? <ChatRow key={r.key} c={r.chat} /> : <GroupRow key={r.key} g={r.group!} />)}
       </>}
       <ListMic />
+    </div>
+  )
+}
+
+/** While notifications are off: without them, a note is only found by opening MiniPod. */
+function TurnOnRow() {
+  const on = usePush(x => x.on)
+  const [hidden, setHidden] = useState(() => load('mp2.push.rowHidden', false))
+  const [asking, setAsking] = useState(false)
+  const [busy, setBusy] = useState(false)
+  if (on || hidden || !(pushSupported() || needsHomeScreen())) return null
+  const hide = () => { save('mp2.push.rowHidden', true); setHidden(true) }
+  const turnOn = async () => { setBusy(true); const problem = await turnOnPush(); setBusy(false); if (problem) toast(problem, 'error') }
+  return (
+    <div className="chatrow" style={{ flexWrap: 'wrap' }}>
+      <button type="button" className="row grow press" style={{ gap: 12, textAlign: 'left', minWidth: 0 }} aria-expanded={asking} onClick={() => setAsking(!asking)}>
+        <span className="groupicon" style={{ width: 44, height: 44 }}><Bell size={19} /></span>
+        <span className="grow stack" style={{ gap: 2, minWidth: 0 }}><b>Turn on notifications</b><span className="dim" style={{ fontSize: 13.5 }}>Know when a voice note arrives</span></span>
+      </button>
+      <button type="button" className="press" style={{ width: 40, height: 40, display: 'grid', placeItems: 'center' }} aria-label="Dismiss" onClick={hide}><X size={16} /></button>
+      {asking && <div className="stack" style={{ width: '100%', gap: 10 }}>
+        <p className="dim" style={{ fontSize: 13.5 }}>{PUSH_TEXT.footnote} You can change this in Settings.</p>
+        <button type="button" className="btn main press" disabled={busy} onClick={() => void turnOn()}>{busy ? <Spinner /> : 'Turn on'}</button>
+      </div>}
     </div>
   )
 }
@@ -153,7 +181,13 @@ export function SendToSheet() {
     ...conversations(s).filter(c => !isRequest(c, s, follows)).map(c => ({ at: c.messages[0].createdAt, kind: 'person' as const, id: c.peer, name: chatName(nameOf(c.peer), c.peer) })),
     ...groups(s).filter(g => !isGroupInvite(g, s, follows)).map(g => ({ at: g.messages[0]?.createdAt ?? s.localGroups[g.id]?.updatedAt ?? 0, kind: 'group' as const, id: g.id, name: g.name })),
   ].sort((a, b) => b.at - a.at).slice(0, 30)
-  useEffect(() => { want(rows.filter(r => r.kind === 'person').map(r => r.id)) }, [rows.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Friends and people you follow that you have no chat with yet, by name.
+  const friends = useFriends(x => x.friends)
+  const chatted = new Set(conversations(s).filter(c => !isRequest(c, s, follows)).map(c => c.peer))
+  const people: Row[] = [...new Set([...follows, ...friends])].filter(p => p !== s.owner && !chatted.has(p) && !blocked.has(p))
+    .map(p => ({ at: 0, kind: 'person' as const, id: p, name: chatName(nameOf(p), p) })).sort((a, b) => a.name.localeCompare(b.name))
+  usePeople([...rows, ...people].filter(r => r.kind === 'person').map(r => r.id).sort())
+  useEffect(() => { want([...rows, ...people].filter(r => r.kind === 'person').slice(0, 300).map(r => r.id)) }, [rows.length, people.length]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!note) return <Sheet auto title="Send to"><p className="dim center">Nothing to send.</p></Sheet>
   const playing = view.key === note.url && view.state === 'playing'
   // A link made but not sent to anyone is taken back.
@@ -175,6 +209,16 @@ export function SendToSheet() {
     catch (e) { toast((e as Error).message || "Couldn't make the link. Try again", 'error') } finally { setMaking(false) }
   }
   const linkShared = () => { dropWaitingNote(); close() }
+  const row = (r: Row) => {
+    const on = choice?.kind === r.kind && choice.id === r.id
+    return (
+      <button key={r.kind + r.id} type="button" className="chatrow press" aria-pressed={on} onClick={() => setChoice({ kind: r.kind, id: r.id })}>
+        {r.kind === 'group' ? <GroupIcon /> : <Face pubkey={r.id} />}
+        <b className="grow one" style={{ textAlign: 'left' }}>{r.name}</b>
+        <span className={cx('checkcircle', on && 'on')} aria-hidden="true" />
+      </button>
+    )
+  }
   return (
     <Sheet title="Send to" cancel="Cancel" onCancel={cancel} done={busy ? 'Sending…' : 'Send'} locked={busy}>
       <div className="stack" style={{ gap: 8, padding: '4px 2px 30px' }}>
@@ -185,21 +229,14 @@ export function SendToSheet() {
           <span className="grow num" style={{ fontWeight: 600 }}>{clock(note.duration)}</span>
           <button type="button" className="sendbtn press" aria-label="Send" disabled={!choice || busy} onClick={() => void send()}>{busy ? <Spinner /> : <Send size={18} />}</button>
         </div>
-        {rows.map(r => {
-          const on = choice?.kind === r.kind && choice.id === r.id
-          return (
-            <button key={r.kind + r.id} type="button" className="chatrow press" aria-pressed={on} onClick={() => setChoice({ kind: r.kind, id: r.id })}>
-              {r.kind === 'group' ? <GroupIcon /> : <Face pubkey={r.id} />}
-              <b className="grow one" style={{ textAlign: 'left' }}>{r.name}</b>
-              <span className={cx('checkcircle', on && 'on')} aria-hidden="true" />
-            </button>
-          )
-        })}
+        {rows.map(row)}
         <button type="button" className="chatrow press" onClick={() => pickOther(false)}><span className="groupicon" style={{ width: 44, height: 44 }}><Search size={19} /></span><b className="grow" style={{ textAlign: 'left' }}>Someone else</b></button>
         <button type="button" className="chatrow press" onClick={() => pickOther(true)}><GroupIcon /><b className="grow" style={{ textAlign: 'left' }}>New group</b></button>
         {link ? <ShareReady text={noteMessage(link.url)} onDone={linkShared} />
           : <button type="button" className="chatrow press" disabled={making || busy} onClick={() => void makeLink()}><span className="groupicon" style={{ width: 44, height: 44 }}>{making ? <Spinner /> : <Link2 size={19} />}</span>
             <span className="grow stack" style={{ gap: 2, textAlign: 'left' }}><b>Not on MiniPod? Send a link</b><span className="dim" style={{ fontSize: 13 }}>{making ? 'Making a private link…' : 'They join, hear this note and reply'}</span></span></button>}
+        {people.length > 0 && <b className="dim" style={{ fontSize: 14, padding: '10px 6px 0' }}>People you follow</b>}
+        {people.map(row)}
       </div>
     </Sheet>
   )
