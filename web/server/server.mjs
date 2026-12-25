@@ -451,8 +451,10 @@ async function servePreviewPage(req, res, kind, identifier) {
   // Whatever is wrong with a link, the page itself still opens and says so.
   if (!identifier || identifier.length > 512) return sendHtml(res, baseHtml)
   let meta = null
+  // ?profile: someone's page shared by anyone, not their own invite.
+  const shared = new URL(req.url, SITE_ORIGIN).searchParams.has('profile') ? '?profile' : ''
   if (kind === 'clip') meta = await cachedMeta(`clip/${identifier}`, () => resolveClipMeta(identifier))
-  else if (kind === 'u') meta = await cachedMeta(`u/${identifier}`, () => resolveInviteMeta(decodeNpub(identifier), 'u', `u/${identifier}`))
+  else if (kind === 'u') meta = await cachedMeta(`u/${identifier}${shared}`, () => resolveInviteMeta(decodeNpub(identifier), shared ? 'p' : 'u', `u/${identifier}${shared}`))
   else {
     // Looked up every time, so a link that was switched off stops naming its maker at once.
     const link = links.allowRead(req) ? await links.find(identifier).catch(() => null) : null

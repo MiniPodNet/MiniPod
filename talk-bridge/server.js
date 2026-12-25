@@ -48,6 +48,14 @@ const USER_RESEARCH = Number(env.TALK_USER_RESEARCH || 20);         // per perso
 // Passes can't be taken back early, so how many are given is limited too.
 const USER_PASSES = Number(env.TALK_USER_PASSES || 30);              // per person, per day
 const DAILY_PASSES = Number(env.TALK_DAILY_PASSES || 400);          // everyone, per day, on this server
+// Keys are free to make, so what one network address can use is limited too.
+const ADDRESS_PASSES = Number(env.TALK_ADDRESS_PASSES || 3);         // conversations at once
+const ADDRESS_MINUTES = Number(env.TALK_ADDRESS_DAILY_MINUTES || 60); // per day
+const ADDRESS_MEMORY_UPDATES = Number(env.TALK_ADDRESS_MEMORY_UPDATES || 60); // per day
+const DAILY_MEMORY_UPDATES = Number(env.TALK_DAILY_MEMORY_UPDATES || 400);    // everyone, per day, on this server
+const TRUSTED_HOPS = Math.max(1, Number(env.TRUSTED_HOPS) || 1);     // proxies in front (Cloud Run: 1)
+const MAX_MESSAGE = 512 * 1024;                                      // bytes, one message from the app
+const MAX_WAITING = 2 * 1024 * 1024;                                 // characters kept until Gemini is ready
 const DAILY_SEARCHES = Number(env.TALK_DAILY_SEARCHES || 160);      // everyone, per day, on this server
 if (!KEY) {
   console.error('No GEMINI_API_KEY. Open talk-bridge/.env, paste your key after GEMINI_API_KEY=, save, and start again.');
@@ -321,8 +329,34 @@ const users = new Map(); // pubkey -> { day, ms, open, memoryUpdates, research, 
 const userToday = (pk) => {
   const today = new Date().toISOString().slice(0, 10);
   let u = users.get(pk);
-  if (!u || u.day !== today) { u = { day: today, ms: 0, open: u?.open || 0, memoryUpdates: 0, research: 0, passes: 0 }; users.set(pk, u); }
+  if (!u || u.day !== today) { forgetOld(users, today); u = { day: today, ms: 0, open: u?.open || 0, memoryUpdates: 0, research: 0, passes: 0 }; users.set(pk, u); }
   return u;
+};
+
+const forgetOld = (map, today) => { if (map.size > 5000) for (const [k, v] of map) if (v.day !== today && !v.open) map.delete(k); };
+
+// The part of x-forwarded-for our own proxy wrote (the last one). Anything before it is the caller's
+// word. An IPv6 home or phone has a whole /64 of addresses, so those count as one. In memory only.
+function addressOf(req) {
+  const chain = String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const ip = (chain.length ? chain[Math.max(0, chain.length - TRUSTED_HOPS)] : req.socket.remoteAddress || '').toLowerCase().replace(/^::ffff:(?=\d+\.)/, '');
+  if (!ip.includes(':')) return ip;
+  const [head, tail = ''] = ip.split('::'), a = head ? head.split(':') : [], b = tail ? tail.split(':') : [];
+  const full = ip.includes('::') ? [...a, ...Array(Math.max(0, 8 - a.length - b.length)).fill('0'), ...b] : a;
+  return full.slice(0, 4).map((x) => x.replace(/^0+(?=.)/, '')).join(':');
+}
+const addresses = new Map(); // address -> { day, ms, refunded, memoryUpdates }
+const addressToday = (ip) => {
+  const today = new Date().toISOString().slice(0, 10);
+  let a = addresses.get(ip);
+  if (!a || a.day !== today) { forgetOld(addresses, today); a = { day: today, ms: 0, refunded: 0, memoryUpdates: 0 }; addresses.set(ip, a); }
+  return a;
+};
+const memoryUse = { day: '', n: 0 }; // paid memory updates, everyone together
+const memoryToday = () => {
+  const today = new Date().toISOString().slice(0, 10);
+  if (memoryUse.day !== today) { memoryUse.day = today; memoryUse.n = 0; }
+  return memoryUse;
 };
 
 let open = 0;
@@ -342,7 +376,14 @@ const WEB_ORIGINS = new Set((env.TALK_WEB_ORIGINS || 'https://minipod.net,https:
   .split(',').map((o) => o.trim()).filter(Boolean));
 const allowedOrigin = (origin) => WEB_ORIGINS.has(origin) || (!CLOUD && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin));
 
+// One bad request must never stop the server for everyone else.
 const http = createServer((req, res) => {
+  Promise.resolve().then(() => handle(req, res)).catch((e) => {
+    console.error(`request failed: ${e.name}`);
+    if (res.headersSent) res.destroy(); else { res.writeHead(500, { 'content-type': 'application/json' }); res.end('{"error":"try again later"}'); }
+  });
+});
+function handle(req, res) {
   const path = req.url.split('?')[0];
   const origin = req.headers.origin;
   if (origin) {
@@ -366,7 +407,7 @@ const http = createServer((req, res) => {
   if (req.method === 'POST' && path.startsWith('/push/')) return pushRequest(path, req, res);
   res.writeHead(200, { 'content-type': 'text/plain' });
   res.end('MiniPod Talk bridge\n');
-});
+}
 
 // ---- Passes: the phone talks straight to Google -------------------------------------------------
 // A signed-in person gets a pass that Google accepts once, for a few minutes. Words, sound, memory and
@@ -380,7 +421,9 @@ const readBody = (req, max) => new Promise((resolve) => {
   req.on('data', (c) => { body += c; if (body.length > max) { req.destroy(); resolve(null); } });
   req.on('end', () => resolve(body));
   req.on('error', () => resolve(null));
+  req.on('close', () => resolve(null));   // left before the end; after 'end' this changes nothing
 });
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const answer = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)); };
 // The whole pass is counted when it's given; what wasn't used is given back.
 function closePass(id) {
@@ -397,6 +440,12 @@ function closePass(id) {
     const back = Math.min(unused, Math.max(0, USER_MINUTES * 60_000 - (u.refunded || 0)));
     u.refunded = (u.refunded || 0) + back;
     u.ms = Math.max(0, u.ms - back);
+    const a = addresses.get(p.address);
+    if (a && a.day === p.day) {
+      const share = Math.min(back, Math.max(0, ADDRESS_MINUTES * 60_000 - a.refunded));
+      a.refunded += share;
+      a.ms = Math.max(0, a.ms - share);
+    }
   }
 }
 async function givePass(req, res) {
@@ -407,20 +456,23 @@ async function givePass(req, res) {
   // A conversation the phone never finished (it crashed, or lost its connection) ends here.
   for (const [id, p] of passes) if (p.pubkey === pubkey || Date.now() > p.started + p.ms) closePass(id);
   const u = userToday(pubkey);
+  const address = addressOf(req), a = addressToday(address);
   const today = new Date().toISOString().slice(0, 10);
   if (issued.day !== today) { issued.day = today; issued.n = 0; }
   if (u.ms >= USER_MINUTES * 60_000 - 15_000) return answer(res, 429, { error: `You've used today's ${USER_MINUTES} minutes of Ask. Come back tomorrow.` });
   if (u.passes >= USER_PASSES) return answer(res, 429, { error: "You've started Ask many times today. Come back tomorrow." });
   if (usedToday() >= DAILY_MINUTES * 60_000 || issued.n >= DAILY_PASSES) return answer(res, 429, { error: 'Ask is resting for today. Try again tomorrow.' });
   if (passes.size >= MAX_SESSIONS) return answer(res, 429, { error: 'Ask is busy right now. Try again in a minute.' });
-  // No longer than the person's own minutes left, nor the server's shared minutes left today.
-  const ms = Math.min(MAX_SECONDS * 1000, USER_MINUTES * 60_000 - u.ms, DAILY_MINUTES * 60_000 - usedToday());
+  if ([...passes.values()].filter((p) => p.address === address).length >= ADDRESS_PASSES) return answer(res, 429, { error: 'Ask is already open several times on this connection. Try again in a few minutes.' });
+  if (a.ms >= ADDRESS_MINUTES * 60_000 - 15_000) return answer(res, 429, { error: 'Ask was used a lot on this connection today. Come back tomorrow.' });
+  // No longer than the person's own minutes left, nor their connection's, nor the server's shared minutes left today.
+  const ms = Math.min(MAX_SECONDS * 1000, USER_MINUTES * 60_000 - u.ms, ADDRESS_MINUTES * 60_000 - a.ms, DAILY_MINUTES * 60_000 - usedToday());
   if (ms < 15_000) return answer(res, 429, { error: 'Ask is resting for today. Try again tomorrow.' });
   const id = randomBytes(24).toString('base64url');
   // Counted before asking Google, so two requests at once can't both use the same minutes.
   const started = Date.now();
-  passes.set(id, { pubkey, started, ms, day: today });
-  u.ms += ms; u.passes++; usedMs += ms; issued.n++; saveUsage();
+  passes.set(id, { pubkey, address, started, ms, day: today });
+  u.ms += ms; a.ms += ms; u.passes++; usedMs += ms; issued.n++; saveUsage();
   try {
     const functions = [CLIP_TOOLS, PHONE_TOOLS, ...(RESEARCH ? [WEB_TOOLS] : [])].flatMap((t) => t.functionDeclarations);
     const lock = { model: `models/${MODEL}`, tools: [...(RESEARCH ? [] : TOOLS), { functionDeclarations: functions }] };
@@ -439,7 +491,7 @@ async function givePass(req, res) {
     answer(res, 200, { token: token.name, pass: id, model: lock.model, seconds: Math.floor(ms / 1000), rules: passRules() });
   } catch (e) {
     passes.delete(id);
-    u.ms -= ms; usedMs = Math.max(0, usedMs - ms);
+    u.ms -= ms; a.ms = Math.max(0, a.ms - ms); usedMs = Math.max(0, usedMs - ms);
     console.error(`pass failed: ${e.name}`);
     answer(res, 502, { error: "Can't reach Ask right now. Try again in a minute." });
   }
@@ -475,42 +527,44 @@ const MEMORY_PROMPT = [
   'Write plain short lines starting with "- ", in the language the person uses. At most 25 lines.',
   'If nothing should change, return the current memory exactly. If there is nothing to remember, return an empty string.',
 ].join(' ');
-function updateMemory(req, res) {
-  const reply = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+async function updateMemory(req, res) {
+  const reply = (code, obj) => answer(res, code, obj);
+  const body = await readBody(req, 64_000);
   const auth = (req.headers.authorization || '').replace(/^Nostr\s+/i, '');
-  let body = '';
-  req.on('data', (c) => { body += c; if (body.length > 64_000) req.destroy(); });
-  req.on('end', async () => {
-    const pubkey = auth && verifyAuth(auth, req, 'POST', body);
-    if (!pubkey) return reply(401, { error: 'sign in to use Talk memory' });
-    const u = userToday(pubkey);
-    if (u.memoryUpdates >= USER_MEMORY_UPDATES) return reply(429, { error: 'too many memory updates today' });
-    let input;
-    try { input = JSON.parse(body); } catch { return reply(400, { error: 'bad request' }); }
-    const memory = clip(input.memory, 3000);
-    const turns = Array.isArray(input.transcript) ? input.transcript.slice(-60) : [];
-    const said = turns.map((t) => `${t.role === 'assistant' ? 'Assistant' : 'Person'}: ${clip(t.text, 1000)}`).join('\n').slice(0, 20_000);
-    if (!said.trim()) return reply(200, { memory });
-    u.memoryUpdates++;
-    try {
-      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${TEXT_MODEL}:generateContent`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-goog-api-key': KEY },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: MEMORY_PROMPT }] },
-          contents: [{ role: 'user', parts: [{ text: `Current memory:\n${memory || '(empty)'}\n\nNew conversation:\n${said}` }] }],
-          generationConfig: { temperature: 0.2, maxOutputTokens: 1024 },
-        }),
-      });
-      const data = await r.json();
-      if (!r.ok) throw new Error(data?.error?.message || `HTTP ${r.status}`);
-      const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
-      reply(200, { memory: text.slice(0, 3000) });
-    } catch (e) {
-      console.error('memory update failed:', e.message);
-      reply(502, { error: 'memory update failed' });
-    }
-  });
+  const pubkey = body !== null && auth && verifyAuth(auth, req, 'POST', body);
+  if (!pubkey) return reply(401, { error: 'sign in to use Talk memory' });
+  const u = userToday(pubkey), a = addressToday(addressOf(req));
+  if (u.memoryUpdates >= USER_MEMORY_UPDATES || a.memoryUpdates >= ADDRESS_MEMORY_UPDATES || memoryToday().n >= DAILY_MEMORY_UPDATES) {
+    return reply(429, { error: 'too many memory updates today' });
+  }
+  let input;
+  try { input = JSON.parse(body); } catch { /* answered below */ }
+  if (!isObject(input)) return reply(400, { error: 'bad request' });
+  const memory = clip(input.memory, 3000);
+  const turns = Array.isArray(input.transcript) ? input.transcript.slice(-60).filter(isObject) : [];
+  const said = turns.map((t) => `${t.role === 'assistant' ? 'Assistant' : 'Person'}: ${clip(t.text, 1000)}`).join('\n').slice(0, 20_000);
+  if (!said.trim()) return reply(200, { memory });
+  // Counted before asking Google, so many at once can't slip past.
+  u.memoryUpdates++; a.memoryUpdates++; memoryToday().n++; saveUsage();
+  try {
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${TEXT_MODEL}:generateContent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': KEY },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: MEMORY_PROMPT }] },
+        contents: [{ role: 'user', parts: [{ text: `Current memory:\n${memory || '(empty)'}\n\nNew conversation:\n${said}` }] }],
+        generationConfig: { temperature: 0.2, maxOutputTokens: 1024 },
+      }),
+      signal: AbortSignal.timeout(45_000),
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data?.error?.message || `HTTP ${r.status}`);
+    const text = (data.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('').trim();
+    reply(200, { memory: text.slice(0, 3000) });
+  } catch (e) {
+    console.error('memory update failed:', e.message);
+    reply(502, { error: 'memory update failed' });
+  }
 }
 
 // ---- Notifications sign-up ----------------------------------------------------------------
@@ -572,97 +626,101 @@ function webPushEndpoint(token) {
   } catch { return false; }
 }
 const pushCalls = new Map(); // pubkey -> { hour, n }
-function pushRequest(path, req, res) {
+async function pushRequest(path, req, res) {
   const reply = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
   const auth = (req.headers.authorization || '').replace(/^Nostr\s+/i, '');
-  let body = '';
-  req.on('data', (c) => { body += c; if (body.length > 8_000) req.destroy(); });
-  req.on('end', async () => {
-    const pubkey = auth && verifyAuth(auth, req, 'POST', body);
-    if (!pubkey) return reply(401, { error: 'sign in first' });
-    const hour = Math.floor(Date.now() / 3_600_000);
-    const c = pushCalls.get(pubkey);
-    const calls = c && c.hour === hour ? c : { hour, n: 0 };
-    if (++calls.n > 120) return reply(429, { error: 'too many requests' });
-    pushCalls.set(pubkey, calls);
-    let input;
-    try { input = JSON.parse(body); } catch { return reply(400, { error: 'bad request' }); }
-    try {
-      if (path === '/push/register') {
-        const { platform, token } = input;
-        const envName = input.env === 'sandbox' ? 'sandbox' : 'production';
-        if (!['ios', 'android', 'web'].includes(platform) || typeof token !== 'string' || token.length < 20 || token.length > 4096) {
-          return reply(400, { error: 'bad token' });
-        }
-        // A browser's token is its push subscription. Only the big browser push services are
-        // accepted, so the watcher never posts anywhere else.
-        if (platform === 'web' && !webPushEndpoint(token)) return reply(400, { error: 'bad token' });
-        const multi = input.multi === true;
-        const mine = deviceDoc(token, multi && pubkey);
-        const others = (await signUpsOf(token)).filter((d) => d.doc !== mine);
-        if (multi && others.length >= MAX_ACCOUNTS) return reply(400, { error: 'too many accounts' });
-        await fs('PATCH', mine, {
-          pubkey: str(pubkey), platform: str(platform), token: str(token), env: str(envName),
-          updated: { integerValue: String(Date.now()) },
-          // The app's own random word for this account, sent back with an alert so a tap opens the right one.
-          ...(multi && /^[0-9a-f]{16}$/.test(input.tag) ? { tag: str(input.tag) } : {}),
-        });
-        for (const d of others) {
-          // An older app has one account per device; and its sign-up makes way for the newer kind.
-          if (!multi || d.doc === deviceDoc(token)) await fs('DELETE', d.doc);
-          // The device is in use, so its other accounts stay signed up: one with a signer app can't renew by itself.
-          else if (Date.now() - d.updated > 86_400_000) await renew(d.doc);
-        }
-        return reply(200, { ok: true });
+  const body = await readBody(req, 8_000);
+  const pubkey = body !== null && auth && verifyAuth(auth, req, 'POST', body);
+  if (!pubkey) return reply(401, { error: 'sign in first' });
+  const hour = Math.floor(Date.now() / 3_600_000);
+  const c = pushCalls.get(pubkey);
+  const calls = c && c.hour === hour ? c : { hour, n: 0 };
+  if (++calls.n > 120) return reply(429, { error: 'too many requests' });
+  if (pushCalls.size > 5000) for (const [k, v] of pushCalls) if (v.hour !== hour) pushCalls.delete(k);
+  pushCalls.set(pubkey, calls);
+  let input;
+  try { input = JSON.parse(body); } catch { /* answered below */ }
+  if (!isObject(input)) return reply(400, { error: 'bad request' });
+  try {
+    if (path === '/push/register') {
+      const { platform, token } = input;
+      const envName = input.env === 'sandbox' ? 'sandbox' : 'production';
+      if (!['ios', 'android', 'web'].includes(platform) || typeof token !== 'string' || token.length < 20 || token.length > 4096) {
+        return reply(400, { error: 'bad token' });
       }
-      if (path === '/push/unregister') {
-        if (typeof input.token !== 'string') return reply(400, { error: 'bad token' });
-        // The token is this device's own secret address, so holding it is proof enough to remove it,
-        // whichever account signs: an app that switched accounts, or retries later, can still say "off".
-        const doc = deviceDoc(input.token);
-        // With an account named, only that account's sign-up goes; the others on this device stay.
-        if (typeof input.pubkey === 'string') {
-          await fs('DELETE', deviceDoc(input.token, input.pubkey));
-          const found = await fs('GET', doc);
-          if (!found || found.fields?.pubkey?.stringValue !== input.pubkey) return reply(200, { ok: true });
-          const gone = await fetch(`${FS}/${doc}?currentDocument.updateTime=${encodeURIComponent(found.updateTime)}`, {
-            method: 'DELETE', headers: { authorization: `Bearer ${await googleToken()}` },
-          });
-          // Changed in between (signed up again): it stays.
-          if (!gone.ok && gone.status !== 404 && gone.status !== 400 && gone.status !== 409) throw new Error(`firestore ${gone.status}`);
-          return reply(200, { ok: true });
-        }
-        for (const d of await signUpsOf(input.token)) await fs('DELETE', d.doc);
-        return reply(200, { ok: true });
+      // A browser's token is its push subscription. Only the big browser push services are
+      // accepted, so the watcher never posts anywhere else.
+      if (platform === 'web' && !webPushEndpoint(token)) return reply(400, { error: 'bad token' });
+      const multi = input.multi === true;
+      const mine = deviceDoc(token, multi && pubkey);
+      const others = (await signUpsOf(token)).filter((d) => d.doc !== mine);
+      if (multi && others.length >= MAX_ACCOUNTS) return reply(400, { error: 'too many accounts' });
+      await fs('PATCH', mine, {
+        pubkey: str(pubkey), platform: str(platform), token: str(token), env: str(envName),
+        updated: { integerValue: String(Date.now()) },
+        // The app's own random word for this account, sent back with an alert so a tap opens the right one.
+        ...(multi && /^[0-9a-f]{16}$/.test(input.tag) ? { tag: str(input.tag) } : {}),
+      });
+      for (const d of others) {
+        // An older app has one account per device; and its sign-up makes way for the newer kind.
+        if (!multi || d.doc === deviceDoc(token)) await fs('DELETE', d.doc);
+        // The device is in use, so its other accounts stay signed up: one with a signer app can't renew by itself.
+        else if (Date.now() - d.updated > 86_400_000) await renew(d.doc);
       }
-      // Older apps still tell us which note is their own copy. That would say who sent it, so it's
-      // not read or kept; today's apps don't send it.
-      if (path === '/push/ignore') return reply(200, { ok: true });
-      reply(404, { error: 'not found' });
-    } catch (e) {
-      console.error('push sign-up failed:', e.message);
-      reply(502, { error: 'try again later' });
+      return reply(200, { ok: true });
     }
-  });
+    if (path === '/push/unregister') {
+      if (typeof input.token !== 'string') return reply(400, { error: 'bad token' });
+      // The token is this device's own secret address, so holding it is proof enough to remove it,
+      // whichever account signs: an app that switched accounts, or retries later, can still say "off".
+      const doc = deviceDoc(input.token);
+      // With an account named, only that account's sign-up goes; the others on this device stay.
+      if (typeof input.pubkey === 'string') {
+        await fs('DELETE', deviceDoc(input.token, input.pubkey));
+        const found = await fs('GET', doc);
+        if (!found || found.fields?.pubkey?.stringValue !== input.pubkey) return reply(200, { ok: true });
+        const gone = await fetch(`${FS}/${doc}?currentDocument.updateTime=${encodeURIComponent(found.updateTime)}`, {
+          method: 'DELETE', headers: { authorization: `Bearer ${await googleToken()}` },
+        });
+        // Changed in between (signed up again): it stays.
+        if (!gone.ok && gone.status !== 404 && gone.status !== 400 && gone.status !== 409) throw new Error(`firestore ${gone.status}`);
+        return reply(200, { ok: true });
+      }
+      for (const d of await signUpsOf(input.token)) await fs('DELETE', d.doc);
+      return reply(200, { ok: true });
+    }
+    // Older apps still tell us which note is their own copy. That would say who sent it, so it's
+    // not read or kept; today's apps don't send it.
+    if (path === '/push/ignore') return reply(200, { ok: true });
+    reply(404, { error: 'not found' });
+  } catch (e) {
+    console.error('push sign-up failed:', e.message);
+    reply(502, { error: 'try again later' });
+  }
 }
 
 const server = new WebSocketServer({
   server: http,
+  maxPayload: MAX_MESSAGE,
   // A browser that sent its proof as a protocol must get one back, or it drops the connection.
   handleProtocols: (protocols) => [...protocols].find((p) => p.startsWith('nostr.')) || false,
 });
 let nextId = 1;
 
+server.on('error', (e) => console.error(`server: ${e.name}`));
 server.on('connection', (app, request) => {
   const id = nextId++;
-  const url = new URL(request.url, 'http://bridge');
+  // A broken or too large message: ws closes that one connection, and 'close' tidies up below.
+  app.on('error', (e) => console.error(`[${id}] connection error: ${e.code || e.name}`));
+  let url;
+  try { url = new URL(request.url, 'http://bridge'); } catch { app.close(4000, 'bad address'); return; }
   if (SECRET && !sameSecret(url.searchParams.get('secret'))) {
     app.close(4001, 'wrong secret');
     return;
   }
   // A browser always says which page opened the connection; only MiniPod's own may.
   if (request.headers.origin && !allowedOrigin(request.headers.origin)) { app.close(4003, 'not allowed'); return; }
-  const ip = (request.headers['x-forwarded-for'] || request.socket.remoteAddress || '').split(',')[0].trim();
+  const ip = addressOf(request), address = addressToday(ip);
   const busy = (message) => { app.send(JSON.stringify({ error: { message } })); app.close(4003, 'busy'); };
   // The proof comes in a header (phones), as a "nostr.<proof>" protocol (browsers, which can't set
   // headers), or, from older apps, in the address. Headers don't end up in request logs.
@@ -676,6 +734,7 @@ server.on('connection', (app, request) => {
   if (open >= MAX_SESSIONS) return busy('Talk is busy right now. Try again in a minute.');
   if (user && user.open >= 1) return busy('Talk is already open on another device.');
   if (user && user.ms >= USER_MINUTES * 60_000) return busy(`You've used today's ${USER_MINUTES} minutes of Talk. Come back tomorrow.`);
+  if (address.ms >= ADDRESS_MINUTES * 60_000) return busy('Talk was used a lot on this connection today. Come back tomorrow.');
   if ((perIp.get(ip) || 0) >= MAX_PER_IP) return busy('Talk is already open on this connection.');
   open++;
   if (user) user.open++;
@@ -688,7 +747,7 @@ server.on('connection', (app, request) => {
     open--;
     const n = (perIp.get(ip) || 1) - 1;
     if (n > 0) perIp.set(ip, n); else perIp.delete(ip);
-    usedMs += Date.now() - started; saveUsage();
+    usedMs += Date.now() - started; addressToday(ip).ms += Date.now() - started; saveUsage();
     if (user) { user.open = Math.max(0, user.open - 1); userToday(pubkey).ms += Date.now() - started; }
     clearTimeout(limit);
   };
@@ -699,6 +758,7 @@ server.on('connection', (app, request) => {
   }, Math.min(MAX_SECONDS * 1000, leftMs, Math.max(0, DAILY_MINUTES * 60_000 - usedToday())));
   console.log(`[${id}] app connected`);
   const pending = [];
+  let waiting = 0;
   let ready = false;
   // Counts only (no words, no sound), to tell a silent microphone from a silent answer.
   const stats = { audioIn: 0, loud: 0, heard: 0, spoke: 0 };
@@ -778,7 +838,9 @@ server.on('connection', (app, request) => {
       if (isLoud(audio)) stats.loud++;
     }
     const text = JSON.stringify(message);
-    if (ready && gemini.readyState === WebSocket.OPEN) gemini.send(text); else pending.push(text);
+    if (ready && gemini.readyState === WebSocket.OPEN) gemini.send(text);
+    else if (!ready && (waiting += text.length) <= MAX_WAITING) pending.push(text);
+    else if (!ready) fail('Talk could not start. Try again.');
   });
   app.on('close', () => {
     clearTimeout(contextWait);
@@ -808,6 +870,7 @@ function saveUsage() {
       usedMs: { integerValue: String(usedToday()) },
       passes: { integerValue: String(issued.day === today ? issued.n : 0) },
       searches: { integerValue: String(webToday().searches) },
+      memory: { integerValue: String(memoryToday().n) },
       at: { integerValue: String(Date.now()) },
     }).catch(() => { /* not on Google Cloud (local runs), or Firestore busy: tried again next time */ });
   }, 2000);
@@ -827,6 +890,7 @@ async function loadUsage() {
   if (issued.day !== today) { issued.day = today; issued.n = 0; }
   issued.n += n('passes');
   webToday().searches += n('searches');
+  memoryToday().n += n('memory');
   usageKnown = true;
   saveUsage();
 }
@@ -834,7 +898,7 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.once(sig, () => { clearTimeout(
   if (!usageKnown) process.exit(0);
   const today = new Date().toISOString().slice(0, 10);
   fs('PATCH', USAGE_DOC(), { usedMs: { integerValue: String(usedToday()) }, passes: { integerValue: String(issued.day === today ? issued.n : 0) },
-    searches: { integerValue: String(webToday().searches) }, at: { integerValue: String(Date.now()) } })
+    searches: { integerValue: String(webToday().searches) }, memory: { integerValue: String(memoryToday().n) }, at: { integerValue: String(Date.now()) } })
     .catch(() => null).finally(() => process.exit(0));
   setTimeout(() => process.exit(0), 3000).unref();
 });

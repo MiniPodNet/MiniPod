@@ -68,7 +68,7 @@ export function PersonSheet({ pubkey, name: fallback, avatar: fallbackAvatar }: 
               {privately && <Lock size={14} strokeWidth={2.4} style={{ marginRight: 5, verticalAlign: -2 }} />}{follows ? 'Following' : 'Follow'}
             </button>
           )}
-          <button type="button" className="btn glass press" style={BUTTON} onClick={() => openSheet({ type: 'qr', pubkey, name })}>Share</button>
+          <button type="button" className="btn glass press" style={BUTTON} onClick={() => openSheet(me === pubkey ? { type: 'shareMe' } : { type: 'qr', pubkey, name })}>Share</button>
           {canFollow && me && !follows && (
             <button type="button" className="btn glass press" style={BUTTON} aria-label={`Follow ${name} privately. Only you can see it`}
               onClick={() => void followPrivately(pubkey).then(ok => ok && toast(`Following ${name} privately. Only you can see it`))}>

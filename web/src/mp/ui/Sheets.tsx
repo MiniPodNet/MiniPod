@@ -1,8 +1,9 @@
 // Every page that slides up over the app, plus the small ones: zap, report, edit profile, QR, choices.
 import { linkAuthor } from '../state/feed'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Camera, Circle as Ring, CircleCheck, Copy, Mail, Share, Zap } from 'lucide-react'
 import { upload } from '../core/blossom'
+import { profileLink } from '../core/links'
 import { publicHttps } from '../core/nostr'
 import { getWallet, payWithWallet, WalletPending, zapInvoice } from '../core/zap'
 import type { Clip } from '../core/posts'
@@ -12,7 +13,7 @@ import { patch } from '../state/feed'
 import { blocked, reported } from '../state/lists'
 import { fetchProfile, npubOf, updateProfile, usePerson } from '../state/people'
 import { REASONS, sendReport } from '../state/social'
-import { Avatar, copy, cx, Spinner } from './kit'
+import { Avatar, copy, cx, Spinner, Waiting } from './kit'
 import { AskConsentSheet } from './Ask'
 import { ChatRequestsSheet, GroupInfoSheet, NewChatSheet, SendToSheet, PickPeopleSheet } from './Chats'
 import { AddFriendsSheet, FriendsSheet } from './Friends'
@@ -24,7 +25,7 @@ import { SettingsSheet } from './Settings'
 import { Sheet } from './Sheet'
 import { AccountsSheet } from './Accounts'
 import { SignInSheet } from './SignIn'
-import { LinkInviteSheet, ShareMeSheet } from './LinkInvite'
+import { LinkInviteSheet, shareText, ShareMeSheet } from './LinkInvite'
 
 export function Sheets() {
   const sheets = useApp(s => s.sheets)
@@ -255,20 +256,18 @@ async function shrink(f: File): Promise<Blob> {
   return new Promise((ok, fail) => canvas.toBlob(b => b ? ok(b) : fail(new Error('photo')), 'image/jpeg', 0.86))
 }
 
+/** Someone else's page, as a link anyone can open. */
 function QrSheet({ pubkey, name }: { pubkey: string; name: string }) {
-  const npub = npubOf(pubkey)
-  const share = async () => {
-    if (navigator.share) try { await navigator.share({ title: name, text: `${name} on MiniPod\nnostr:${npub}` }); return } catch { return }
-    void copy(npub).then(() => toast('Public key copied', 'success'))
-  }
+  const [url, setUrl] = useState<string | null>(null)
+  useEffect(() => { let live = true; void profileLink(pubkey).then(u => { if (live) setUrl(u) }); return () => { live = false } }, [pubkey])
   return (
     <Sheet title="Share profile" done="Done">
       <div className="stack center" style={{ gap: 16 }}>
         <div style={{ fontSize: 20, fontWeight: 700 }} dir="auto">{name}</div>
-        <Qr text={'nostr:' + npub} label={`Code for ${name}'s profile`} />
-        <div className="sel dim" style={{ font: '13px ui-monospace, Menlo, monospace', overflowWrap: 'anywhere' }}>{npub}</div>
-        <button type="button" className="btn main press" onClick={() => void share()}><Share size={18} /> Share</button>
-        <button type="button" className="btn glass press" onClick={() => void copy(npub).then(() => toast('Public key copied', 'success'))}><Copy size={16} /> Copy public key</button>
+        {url ? <Qr text={url} label={`A code that opens ${name}'s profile`} /> : <Waiting />}
+        {url && <b className="num" style={{ fontSize: 15, overflowWrap: 'anywhere' }}>{url.replace('https://', '')}</b>}
+        <button type="button" className="btn main press" disabled={!url} onClick={() => void shareText(`${name} on MiniPod: ${url}`)}><Share size={18} /> Share link</button>
+        <button type="button" className="btn glass press" disabled={!url} onClick={() => void copy(url!).then(ok => toast(ok ? 'Link copied' : "Couldn't copy the link", ok ? 'success' : 'error'))}><Copy size={16} /> Copy link</button>
       </div>
     </Sheet>
   )

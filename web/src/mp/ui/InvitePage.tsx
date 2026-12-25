@@ -17,6 +17,8 @@ import { APP_STORE, PLAY_STORE, useThemeColor } from './page'
 
 export function InvitePage({ identifier = '', pubkey: known, link, onOpen }: { identifier?: string; pubkey?: string; link?: ShortLink; onOpen: () => void }) {
   const pubkey = useMemo(() => { if (known) return known; try { return pubkeyFrom(identifier) } catch { return null } }, [identifier, known])
+  // Someone's page shared by anyone: it doesn't say that they invited you.
+  const [profile] = useState(() => link ? !!link.profile : new URLSearchParams(location.search).has('profile'))
   const style = useApp(s => s.style)
   useThemeColor(style)
   return (
@@ -25,7 +27,7 @@ export function InvitePage({ identifier = '', pubkey: known, link, onOpen }: { i
       <main className="scroll">
         <div className="col stack center" style={{ minHeight: '100%', maxWidth: 420, padding: 'calc(24px + var(--safe-t)) 24px calc(24px + var(--safe-b))', gap: 22 }}>
           <a href="/welcome" aria-label="MiniPod" style={{ margin: '0 auto' }}><Mark size={44} /></a>
-          {pubkey ? <Person pubkey={pubkey} link={link} onOpen={onOpen} /> : <>
+          {pubkey ? <Person pubkey={pubkey} shared={profile} link={link} onOpen={onOpen} /> : <>
             <div style={{ flex: 1 }} />
             <Note>This invite link looks broken. Ask for a new one.</Note>
             <div style={{ flex: 1 }} />
@@ -37,7 +39,7 @@ export function InvitePage({ identifier = '', pubkey: known, link, onOpen }: { i
   )
 }
 
-function Person({ pubkey, link, onOpen }: { pubkey: string; link?: ShortLink; onOpen: () => void }) {
+function Person({ pubkey, shared, link, onOpen }: { pubkey: string; shared: boolean; link?: ShortLink; onOpen: () => void }) {
   const { name: shown, avatar, profile } = usePerson(pubkey)
   const [clips, setClips] = useState<Clip[]>([])
   useEffect(() => {
@@ -52,23 +54,23 @@ function Person({ pubkey, link, onOpen }: { pubkey: string; link?: ShortLink; on
     <div style={{ flex: 1 }} />
     <div className="stack" style={{ alignItems: 'center', gap: 14 }}>
       <Avatar name={shown} src={avatar} size={92} />
-      <h1 dir="auto" style={{ fontSize: 28, fontWeight: 700, lineHeight: 1.2, overflowWrap: 'anywhere' }}>{profile?.name ? `${profile.name} invited you` : 'You’re invited'}</h1>
-      <p className="dim" style={{ fontSize: 16.5 }}>Hear their voice, and talk with them. Only you two hear your chat.</p>
+      <h1 dir="auto" style={{ fontSize: 28, fontWeight: 700, lineHeight: 1.2, overflowWrap: 'anywhere' }}>{shared ? profile?.name ?? 'Someone on MiniPod' : profile?.name ? `${profile.name} invited you` : 'You’re invited'}</h1>
+      <p className="dim" style={{ fontSize: 16.5 }}>{shared ? 'Hear their voice on MiniPod.' : 'Hear their voice, and talk with them. Only you two hear your chat.'}</p>
     </div>
     {clips.map(c => <div key={c.id} style={{ textAlign: 'left' }}><ClipCard clip={c} small /></div>)}
     <div style={{ flex: 1 }} />
-    {link ? <JoinButtons link={link} label="Join MiniPod" onBrowser={onOpen} /> : <LongLinkButtons npub={npubOf(pubkey)} onOpen={onOpen} />}
+    {link ? <JoinButtons link={link} label="Join MiniPod" onBrowser={onOpen} /> : <LongLinkButtons npub={npubOf(pubkey)} shared={shared} onOpen={onOpen} />}
   </>
 }
 
 /** The same way in for the long links shared before there were short ones. */
-function LongLinkButtons({ npub, onOpen }: { npub: string; onOpen: () => void }) {
-  const play = `${PLAY_STORE}&referrer=${encodeURIComponent(`invite=${npub}`)}`
+function LongLinkButtons({ npub, shared, onOpen }: { npub: string; shared: boolean; onOpen: () => void }) {
+  const play = shared ? PLAY_STORE : `${PLAY_STORE}&referrer=${encodeURIComponent(`invite=${npub}`)}`
   return (
     <div className="stack" style={{ gap: 12 }}>
       {APPLE ? <a className="btn main press" href={APP_STORE} onClick={async e => {
         e.preventDefault()
-        try { await navigator.clipboard.writeText(`https://minipod.net/u/${npub}`) } catch { /* they can still come back to this page */ }
+        try { await navigator.clipboard.writeText(`https://minipod.net/u/${npub}${shared ? '?profile' : ''}`) } catch { /* they can still come back to this page */ }
         location.href = APP_STORE
       }}>Join MiniPod</a>
         : ANDROID ? <a className="btn main press" href={play}>Join MiniPod</a>
@@ -76,8 +78,8 @@ function LongLinkButtons({ npub, onOpen }: { npub: string; onOpen: () => void })
             <button type="button" className="btn main press" onClick={onOpen}>Join MiniPod <ArrowRight size={19} /></button>
             <div className="row" style={{ gap: 10 }}><a className="btn glass press" style={{ fontSize: 15, boxShadow: 'none' }} href={APP_STORE}>App Store</a><a className="btn glass press" style={{ fontSize: 15, boxShadow: 'none' }} href={play}>Google Play</a></div>
           </>}
-      <p className="dim" style={{ fontSize: 13.5 }}>Free. No email, no phone number.{APPLE && <><br />This also copies the invite, so MiniPod can open it.</>}</p>
-      {(APPLE || ANDROID) && <a className="btn plain press" href={`minipod://u/${npub}`}>I have MiniPod. Open the chat</a>}
+      <p className="dim" style={{ fontSize: 13.5 }}>Free. No email, no phone number.{APPLE && <><br />This also copies the {shared ? 'link' : 'invite'}, so MiniPod can open it.</>}</p>
+      {(APPLE || ANDROID) && <a className="btn plain press" href={`minipod://u/${npub}${shared ? '?profile' : ''}`}>I have MiniPod. Open {shared ? 'their page' : 'the chat'}</a>}
     </div>
   )
 }

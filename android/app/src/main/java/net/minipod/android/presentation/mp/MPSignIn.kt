@@ -220,9 +220,10 @@ fun MPSignInScreen(
                     if (inviterKey == null) Heading("Welcome to MiniPod", "Reply with your voice, follow people and post your own clips. No email, no phone number.", 26)
                     else Heading(inviterName?.let { "$it invited you" } ?: "You're invited", "Join to start talking. No email, no phone number.", 26)
                     MPTextField(
-                        name, { name = it.take(40) }, "Your name (optional)", Modifier.padding(top = 8.dp), fontSize = 17, minHeight = 54,
+                        name, { name = it.take(40) }, if (inviterKey == null) "Your name (optional)" else "Your name", Modifier.padding(top = 8.dp), fontSize = 17, minHeight = 54,
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done)
                     )
+                    if (inviterKey != null) Text("So ${inviterName ?: "they"} can see it’s you. Your name is public.", fontSize = 13.sp, color = palette.secondaryText, modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp))
                     // Following is public on Nostr, so it's shown and can be turned off before anything is sent.
                     joinPeople.forEach { (key, shown) ->
                         val on = key !in notFollowing
@@ -239,7 +240,7 @@ fun MPSignInScreen(
                             MPToggleKnob(on)
                         }
                     }
-                    MPPrimaryButton(if (inviterKey == null) "Create account" else "Start talking", busy = state.isLoading) {
+                    val create = {
                         val newName = name.trim()
                         created = true
                         val made = auth.createAccount()
@@ -251,6 +252,8 @@ fun MPSignInScreen(
                             keyManager.makeSigner().getOrNull()?.let { signer -> background.launch { runCatching { profiles.publishNewProfile(newName, signer) } } }
                         }
                     }
+                    MPPrimaryButton(if (inviterKey == null) "Create account" else "Start talking", enabled = inviterKey == null || name.isNotBlank(), busy = state.isLoading) { create() }
+                    if (inviterKey != null && name.isBlank()) MPTextButton("Skip, join without a name") { create() }
                     MPGlassButton("I already use Nostr", Modifier.fillMaxWidth(), Icons.Outlined.Key, 46.dp, 15, FontWeight.SemiBold) { welcome = "Signed in"; go(SignInStep.SignIn) }
                     Text((if (inviterKey == null) "" else "${inviterName ?: "The person who invited you"} will see that you joined. ") + "By continuing you agree to the Terms. Clips you post for everyone are public on Nostr. Friends clips, groups and chats are end-to-end encrypted.", fontSize = 12.5.sp, color = palette.secondaryText, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {

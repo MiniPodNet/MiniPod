@@ -140,13 +140,15 @@ export function SignInSheet({ invitedBy, linkAuthor }: { invitedBy?: string; lin
             <h1 dir="auto" style={{ fontSize: 26, fontWeight: 700, overflowWrap: 'anywhere' }}>{!invitedBy ? 'Welcome to MiniPod' : inviter ? `${inviter} invited you` : 'You’re invited'}</h1>
             <p className="dim" style={{ fontSize: 15, marginTop: 6 }}>{invitedBy ? 'Join to start talking. No email, no phone number.' : 'Reply with your voice, follow people and post your own clips. No email, no phone number.'}</p>
           </div>
-          <form className="stack" style={{ gap: 14 }} onSubmit={e => { e.preventDefault(); void create() }}>
-            <div className="field"><input value={name} maxLength={40} onChange={e => setName(e.target.value)} placeholder="Your name (optional)" aria-label="Your name, optional" autoComplete="nickname" /></div>
+          <form className="stack" style={{ gap: 14 }} onSubmit={e => { e.preventDefault(); if (!invitedBy || name.trim()) void create() }}>
+            <div className="field"><input value={name} maxLength={40} onChange={e => setName(e.target.value)} placeholder={invitedBy ? 'Your name' : 'Your name (optional)'} aria-label={invitedBy ? 'Your name' : 'Your name, optional'} autoComplete="nickname" /></div>
+            {invitedBy && <p className="dim" dir="auto" style={{ fontSize: 13, padding: '0 4px' }}>So {inviter ?? 'they'} can see it’s you. Your name is public.</p>}
             {canKeep() ? <Switch on={keep} onChange={setKeep} title="Keep a copy with my saved passwords" detail="Brings your account back on your other devices. Your browser keeps it, not MiniPod." />
               : <p className="dim" style={{ fontSize: 13, padding: '0 4px' }}>Your account is kept in this browser. Make a backup in Settings, so clearing the browser can't lose it.</p>}
             {joinPeople.map(p => <JoinFollow key={p} pubkey={p} invited={p === invitedBy} on={!notFollowing.has(p)}
               onChange={on => setNotFollowing(s => { const n = new Set(s); if (on) n.delete(p); else n.add(p); return n })} />)}
-            <button type="submit" className="btn main press">{invitedBy ? 'Start talking' : 'Create account'}</button>
+            <button type="submit" className="btn main press" disabled={!!invitedBy && !name.trim()}>{invitedBy ? 'Start talking' : 'Create account'}</button>
+            {invitedBy && !name.trim() && <button type="button" className="btn plain press" onClick={() => void create()}>Skip, join without a name</button>}
           </form>
           <button type="button" className="btn glass press" style={{ minHeight: 46, fontSize: 15 }} onClick={() => go('signIn')}><KeyRound size={17} /> I already use Nostr</button>
           <p className="dim center" style={{ fontSize: 12.5, marginTop: 6 }}>{invitedBy && `${inviter ?? 'The person who invited you'} will see that you joined. `}By continuing you agree to the Terms. Clips you post for everyone are public on Nostr. Friends clips, groups and chats are end-to-end encrypted.</p>

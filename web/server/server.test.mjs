@@ -85,6 +85,10 @@ test('an invite shows who it is from, as plain text', async () => {
   assert.match(html, /og:title" content="Sam &lt;b&gt;\$&amp; invited you to MiniPod"/)
   assert.match(html, /og:image" content="https:\/\/example\.com\/a\.jpg"/)
   assert.equal(count(html, '<b>'), 0)
+  // Shared by someone else: nobody is said to have invited you.
+  const shared = (await get(`/u/${NPUB}?profile`)).html
+  assert.match(shared, /og:title" content="Sam &lt;b&gt;\$&amp; is on MiniPod"/)
+  assert.equal(count(shared, 'invited you'), 0)
 })
 
 test('an invite without a profile, and a broken one, still open', async () => {

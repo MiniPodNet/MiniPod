@@ -169,9 +169,11 @@ struct MPWhoView: View {
             MPPeopleListView(target: target, relayPool: relayPool, feedVM: feedVM, onSignIn: onSignIn)
         }
         .sheet(isPresented: $showQR) {
-            QRCodeSheet(npub: (try? NIP19.encodePubkey(hexPubkey: pubkey)) ?? pubkey, displayName: name, title: isMe ? "My Nostr ID" : "Share profile")
-                .environmentObject(settings)
-                .environmentObject(toastStore)
+            if isMe { MPShareMeView(pubkey: pubkey).environment(\.mpPalette, palette) } else {
+                QRCodeSheet(pubkey: pubkey, displayName: name)
+                    .environmentObject(settings)
+                    .environmentObject(toastStore)
+            }
         }
         .sheet(item: $reportTarget) { target in
             // A blocked person's page closes, which also lets the confirmation show.

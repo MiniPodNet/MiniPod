@@ -4,7 +4,8 @@
 // Built on marmot-ts (MIT). Group state and keys stay in this browser (IndexedDB), nothing else.
 import { MarmotClient, createApplicationMessageIntent, createChatRumor, getNip65Relays } from '@internet-privacy/marmot-ts'
 import type { MarmotGroup } from '@internet-privacy/marmot-ts'
-import type { NostrNetworkInterface, PublishResponse } from '@internet-privacy/marmot-ts/client'
+import { createBlossomMediaTransport, MAX_MEDIA_BLOB_BYTES, MediaHttpError } from '@internet-privacy/marmot-ts/client'
+import type { MediaBlobTransport, NostrNetworkInterface, PublishResponse } from '@internet-privacy/marmot-ts/client'
 import { indexedDBDatabase, indexedDBMediaCache } from '@internet-privacy/marmot-ts/databases/indexeddb'
 import { SimplePool } from 'nostr-tools/pool'
 import { finalizeEvent, generateSecretKey, getEventHash } from 'nostr-tools'
@@ -102,6 +103,59 @@ const network: NostrNetworkInterface = {
   },
 }
 
+// MARK: Storing voice notes
+
+type Sign = Parameters<typeof createBlossomMediaTransport>[0]['signer']
+/** How one send is going: whether a server took the note, which refused, and which may see the user's own key. */
+interface Storing { taken: boolean; refused: Set<string>; ownKey: Set<string> }
+
+/** Stores voice notes with a key made for that one upload and then forgotten, so the media server can't
+ *  tell whose note it is. As in `uploadPrivateNote`, the user's own key goes only to a server that
+ *  answered and refused the one-time key, and only when no other server took the note. */
+class NoteStore implements MediaBlobTransport {
+  private readonly sends = new Map<number, Storing>()
+  private count = 0
+  private readonly oneTime = createBlossomMediaTransport({ signer: {
+    getPublicKey: () => Promise.reject(new Error('Uploads have no owner')),
+    signEvent: d => Promise.resolve(finalizeEvent({ kind: d.kind, created_at: d.created_at, tags: d.tags, content: d.content }, generateSecretKey())),
+  } as Sign })
+  private readonly own: MediaBlobTransport
+  constructor(signer: Sign, private readonly account: string) { this.own = createBlossomMediaTransport({ signer }) }
+
+  fetch: MediaBlobTransport['fetch'] = request => this.oneTime.fetch(request)
+
+  upload: MediaBlobTransport['upload'] = async request => {
+    const send = this.sends.get(request.maxBytes), server = request.baseUrl
+    if (me() !== this.account) throw new Error('The account changed')
+    const own = send?.ownKey.has(server) ?? false
+    if (send?.ownKey.size && !own) throw new Error('This server is not asked again')
+    try {
+      const url = await (own ? this.own : this.oneTime).upload(request)
+      if (send) send.taken = true
+      return url
+    } catch (e) {
+      if (send && e instanceof MediaHttpError && (e.status === 401 || e.status === 403)) send.refused.add(server)
+      throw e
+    }
+  }
+
+  /** `run` sends the note with the size limit it's given. Marmot hands an upload nothing else that says
+   *  which send it belongs to, so every send gets a limit of its own, far above any note's size. */
+  async storing<T>(run: (maxBytes: number) => Promise<T>): Promise<T> {
+    const ticket = MAX_MEDIA_BLOB_BYTES - (this.count++ % 1_000_000)
+    const send: Storing = { taken: false, refused: new Set(), ownKey: new Set() }
+    this.sends.set(ticket, send)
+    try {
+      return await run(ticket).catch(e => {
+        if (send.taken || !send.refused.size) throw e
+        send.ownKey = send.refused
+        send.refused = new Set()
+        return run(ticket)
+      })
+    } finally { this.sends.delete(ticket) }
+  }
+}
+
 // MARK: The service
 
 const toHex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, '0')).join('')
@@ -109,6 +163,7 @@ const tagValue = (tags: string[][], name: string) => tags.find(t => t[0] === nam
 
 class MarmotService {
   private client: MarmotClient | null = null
+  private store: NoteStore | null = null
   private owner = ''
   private starting: Promise<void> | null = null
   private joinKeys = new Map<string, { yes: boolean; at: number }>()
@@ -143,20 +198,22 @@ class MarmotService {
     if (!/^[0-9a-f]{64}$/.test(clientId)) { clientId = toHex(crypto.getRandomValues(new Uint8Array(32))); save(idKey, clientId) }
     const prefix = DB_PREFIX + pk
     await finishWipe()
-    const client = new MarmotClient({
-      signer: {
-        getPublicKey: () => pk,
-        signEvent: async d => {
-          if (me() !== pk) throw new Error('The account changed')
-          return await sign({ kind: d.kind, created_at: d.created_at, tags: d.tags, content: d.content }) as never
-        },
-        // Only ever with this account's key: after a switch the old client gets nothing.
-        nip44: {
-          encrypt: (p, t) => me() === pk ? encrypt44(p, t) : Promise.reject(new Error('The account changed')),
-          decrypt: (p, t) => me() === pk ? decrypt44(p, t) : Promise.reject(new Error('The account changed')),
-        },
+    const signer: Sign = {
+      getPublicKey: () => pk,
+      signEvent: async d => {
+        if (me() !== pk) throw new Error('The account changed')
+        return await sign({ kind: d.kind, created_at: d.created_at, tags: d.tags, content: d.content }) as never
       },
-      network, clientId,
+      // Only ever with this account's key: after a switch the old client gets nothing.
+      nip44: {
+        encrypt: (p, t) => me() === pk ? encrypt44(p, t) : Promise.reject(new Error('The account changed')),
+        decrypt: (p, t) => me() === pk ? decrypt44(p, t) : Promise.reject(new Error('The account changed')),
+      },
+    }
+    const store = new NoteStore(signer, pk)
+    const client = new MarmotClient({
+      signer, network, clientId,
+      mediaTransport: store,
       database: indexedDBDatabase({ prefix }),
       mediaCache: indexedDBMediaCache({ prefix }),
     })
@@ -164,6 +221,7 @@ class MarmotService {
     if (this.owner !== pk) { client.dispose(); return }
     ownRelays = new Set(inbox)
     this.client = client
+    this.store = store
     await client.groups.loadAll()
     client.groups.connectAll({ fallbackRelays: MARMOT_RELAYS })
     client.groups.on('ingestResult', () => this.changed())
@@ -179,7 +237,7 @@ class MarmotService {
 
   stop() {
     this.stopInvites?.abort(); this.stopInvites = null
-    this.client?.dispose(); this.client = null
+    this.client?.dispose(); this.client = null; this.store = null
     this.owner = ''
     this.groupOf.clear(); this.directByPeer.clear(); this.waiting.clear(); this.chosen.clear()
   }
@@ -371,12 +429,12 @@ class MarmotService {
 
   /** Sends a voice note into a Marmot chat; returns the note's id. */
   async sendVoiceNote(groupId: string, audio: Blob, duration: number): Promise<string> {
-    const client = this.running()
+    const client = this.running(), store = this.store!
     await this.join(groupId)
     const type = audio.type || 'audio/mp4'
     const ext = /mp4|m4a|aac/.test(type) ? 'm4a' : type.split('/')[1]?.split(';')[0] || 'webm'
-    const sent = await client.media.send(groupId, [{ data: audio, filename: `voice-note.${ext}`, type: type.split(';')[0] }],
-      { tags: [['duration', String(Math.max(1, Math.round(duration)))]] })
+    const sent = await store.storing(maxBytes => client.media.send(groupId, [{ data: audio, filename: `voice-note.${ext}`, type: type.split(';')[0] }],
+      { maxBytes, tags: [['duration', String(Math.max(1, Math.round(duration)))]] }))
     if (!sent.results.some(r => Object.values(r.response).some(x => x.ok))) throw new Error("The note didn't reach the group. Try again.")
     this.groupOf.set(sent.messageId, groupId)
     this.changed()

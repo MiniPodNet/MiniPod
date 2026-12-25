@@ -157,10 +157,10 @@ function ListMic() {
   return (
     <div className="stack" style={{ position: 'sticky', bottom: 'calc(96px + var(--safe-b))', marginTop: 'auto', paddingTop: 16, alignItems: 'center', gap: 6 }}>
       {rec.error && <p role="alert" className="center" style={{ color: 'var(--danger)', fontSize: 13.5 }}>{rec.error}</p>}
-      {rec.recording ? <div style={{ width: '100%' }}><HoldPill rec={rec} /></div> : <>
-        <HoldPill rec={rec} small />
-        <span className="dim" style={{ fontSize: 13 }}>Hold to talk</span>
-      </>}
+      {/* One and the same button before and during recording: a new one wouldn't know it's being held,
+          so letting go would leave the microphone on. */}
+      <div style={{ width: rec.recording ? '100%' : undefined }}><HoldPill rec={rec} small /></div>
+      {!rec.recording && <span className="dim" style={{ fontSize: 13 }}>Hold to talk</span>}
     </div>
   )
 }

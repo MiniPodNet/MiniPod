@@ -270,8 +270,8 @@ fun MPWhoPage(
             )
         }
         MPSheet(true.takeIf { showQr }, { showQr = false }) {
-            val npub = remember(pubkey) { runCatching { net.minipod.android.core.nostr.nips.Nip19.encodeNpub(pubkey) }.getOrDefault(pubkey) }
-            net.minipod.android.presentation.profile.QRCodeSheet(npub, name, title = if (isMe) "My Nostr ID" else "Share profile") { showQr = false }
+            if (isMe) MPShareMePage(pubkey) { showQr = false }
+            else net.minipod.android.presentation.profile.QRCodeSheet(pubkey, name) { showQr = false }
         }
         MPChoiceSheet(confirmBlock, { confirmBlock = null }, { "Block $it?" }, { "You won't hear their clips anymore." }) {
             listOf(MPChoice("Block", destructive = true) { player.stop(); blockList.block(pubkey); toasts.show("Blocked $name", ToastType.Info); onClose() })

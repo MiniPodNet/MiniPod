@@ -48,7 +48,7 @@ export function JoinButtons({ link, label, onBrowser }: { link: ShortLink; label
     location.href = APP_STORE
   }
   // Android: named by its package, so no other app that claims the name minipod:// can get the key.
-  const app = ANDROID ? `intent://${link.kind}/${link.code}${link.key ? '/' + link.key : ''}#Intent;scheme=minipod;package=net.minipod.android;end` : url.replace('https://minipod.net/', 'minipod://')
+  const app = ANDROID ? `intent://${link.kind}/${link.code}${link.key ? '/' + link.key : ''}${link.profile ? '?profile' : ''}#Intent;scheme=minipod;package=net.minipod.android;end` : url.replace('https://minipod.net/', 'minipod://')
   const phone = APPLE || ANDROID
   return (
     <div className="stack center" style={{ gap: 12 }}>
@@ -112,7 +112,7 @@ export function LinkPage({ href, onOpen }: { href: string; onOpen: () => void })
     </Frame>
   )
   if ('clip' in opened) return <ClipPage pointer={{ id: opened.clip.id, author: opened.clip.author, relays: opened.clip.relays, eventKind: opened.clip.eventKind }} link={link} />
-  if ('person' in opened) return <InvitePage pubkey={opened.person} link={link} onOpen={() => { history.replaceState({}, '', `/u/${npubOf(opened.person)}`); onOpen() }} />
+  if ('person' in opened) return <InvitePage pubkey={opened.person} link={link} onOpen={() => { history.replaceState({}, '', `/u/${npubOf(opened.person)}${link.profile ? '?profile' : ''}`); onOpen() }} />
   return <Frame><InviteBody inv={opened.inv} link={link} href={href} onOpen={onOpen} /></Frame>
 }
 

@@ -12,7 +12,10 @@ import net.minipod.android.core.nostr.nips.Nip19
  */
 sealed interface AppLink {
     data class Clip(val id: String) : AppLink
+    /** Their own invite: opens a chat with them. */
     data class Person(val pubkey: String) : AppLink
+    /** Their page, shared by anyone. */
+    data class Profile(val pubkey: String) : AppLink
     /** /c, /p, /n or /g: what it's for has to be asked for first (docs/invites.md). */
     data class Short(val link: ShortLink) : AppLink
     /** A voice note or group from a short link, opened and checked. */
@@ -36,7 +39,7 @@ sealed interface AppLink {
             val value = parts[1].trim()
             return when (parts[0]) {
                 "clip" -> eventId(value)?.let { Clip(it) }
-                "u" -> person(value)
+                "u" -> person(value)?.let { if (ShortLink.isProfile(uri.toString())) Profile(it.pubkey) else it }
                 else -> null
             }
         }

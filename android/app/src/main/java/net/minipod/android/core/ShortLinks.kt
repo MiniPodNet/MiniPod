@@ -24,28 +24,30 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * minipod.net/c/… clip, /p/… person, /n/…#key voice note, /g/…#key group. For the private ones the
+ * minipod.net/c/… clip, /p/… person (?profile: their page, shared by anyone, not their own invite), /n/…#key voice note, /g/…#key group. For the private ones the
  * website only keeps a locked copy: the key is after the #, which is never sent anywhere. Each is
  * signed by whoever made it, and that's checked here, not only by the website. Mirrors iOS ShortLink.
  */
-data class ShortLink(val kind: Kind, val code: String, val key: String? = null) {
+data class ShortLink(val kind: Kind, val code: String, val key: String? = null, val profile: Boolean = false) {
     enum class Kind(val letter: String) { Clip("c"), Person("p"), Note("n"), Group("g") }
 
     val isPrivate get() = kind == Kind.Note || kind == Kind.Group
-    val url get() = "https://minipod.net/${kind.letter}/$code" + (key?.let { "#$it" } ?: "")
+    val url get() = "https://minipod.net/${kind.letter}/$code" + (if (profile) "?profile" else "") + (key?.let { "#$it" } ?: "")
     /** The key opens the note, so it never ends up in a log by printing the link. */
     override fun toString() = "ShortLink(${kind.letter}/$code)"
 
     companion object {
         private val WEB = Regex("^https://(?:www\\.)?minipod\\.net/([cpng])/([0-9A-Za-z]{11})/?(?:\\?[^#]*)?(?:#(.*))?$", RegexOption.IGNORE_CASE)
-        private val APP = Regex("^minipod://([cpng])/([0-9A-Za-z]{11})(?:/([A-Za-z0-9_-]*))?/?$", RegexOption.IGNORE_CASE)
+        private val APP = Regex("^minipod://([cpng])/([0-9A-Za-z]{11})(?:/([A-Za-z0-9_-]*))?/?(?:\\?[^#]*)?$", RegexOption.IGNORE_CASE)
+        private val PROFILE = Regex("[?&]profile(?:[=&#]|$)")
+        fun isProfile(text: String) = PROFILE.containsMatchIn(text)
         private val KEY = Regex("^[A-Za-z0-9_-]{22}$")
 
         /** https://minipod.net/n/<code>#<key>, or minipod://n/<code>/<key> from the page's "Open it" button. */
         fun parse(text: String): ShortLink? {
             val m = WEB.find(text.trim()) ?: APP.find(text.trim()) ?: return null
             val kind = Kind.entries.firstOrNull { it.letter == m.groupValues[1] } ?: return null
-            val link = ShortLink(kind, m.groupValues[2])
+            val link = ShortLink(kind, m.groupValues[2], profile = kind == Kind.Person && isProfile(text.trim()))
             return if (link.isPrivate) link.copy(key = m.groupValues[3].take(22).takeIf(KEY::matches)) else link
         }
     }
@@ -116,6 +118,9 @@ object ShortLinks {
 
     suspend fun person(pubkey: String): String =
         link(ShortLink.Kind.Person, pubkey, mapOf("kind" to "p", "pubkey" to pubkey), "https://minipod.net/u/" + Nip19.encodeNpub(pubkey))
+
+    /** For sharing someone else: it opens their page. Nobody is told they were invited, or that someone joined. */
+    suspend fun profile(pubkey: String): String = person(pubkey) + "?profile"
 
     suspend fun openClip(code: String): String = openPublic(code, "c", "id")
     suspend fun openPerson(code: String): String = openPublic(code, "p", "pubkey")

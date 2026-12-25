@@ -28,12 +28,20 @@ const TABS: { id: Tab; label: string; icon: typeof House }[] = [
   { id: 'talk', label: 'Ask', icon: Sparkles }, { id: 'profile', label: 'Profile', icon: User },
 ]
 
+/** Someone's page, shared with ?profile: it opens for anyone, signed in or not. */
+let pendingProfile: string | null = null
 /** An invite link (/u/npub…): who to open a chat with, once signed in. */
 let pendingPerson: string | null = (() => {
   const m = /^\/u\/([^/?#]+)/.exec(location.pathname)
   if (!m) return null
+  const profile = new URLSearchParams(location.search).has('profile')
   history.replaceState({}, '', '/app')
-  try { return pubkeyFrom(decodeURIComponent(m[1])) } catch { return null }
+  try {
+    const person = pubkeyFrom(decodeURIComponent(m[1]))
+    if (!profile) return person
+    pendingProfile = person
+  } catch { /* not a person */ }
+  return null
 })()
 
 // A short link. One with a note or a group waits in this browser until there's an account, then opens.
@@ -44,11 +52,14 @@ if (/^\/[cpng]\//.test(location.pathname)) {
   history.replaceState({}, '', '/app')
 }
 const say = (e: unknown) => toast(e instanceof LinkError ? e.message : "Couldn't open the link. Try again", 'error')
-/** A public short link: the clip plays, or the chat with that person opens (after signing in). */
+/** A public short link: the clip plays, someone's page opens, or the chat with that person opens (after signing in). */
 async function openPublicLink() {
   try {
     if (pendingShort?.kind === 'c') await openLinkClip((await openClipLink(pendingShort.code)).id)
+    else if (pendingShort?.profile) pendingProfile = await openPersonLink(pendingShort.code)
     else if (pendingShort?.kind === 'p') { pendingPerson = await openPersonLink(pendingShort.code); openPendingPerson() }
+    if (pendingProfile) openSheet({ type: 'person', pubkey: pendingProfile })
+    pendingProfile = null
   } catch (e) { say(e) }
 }
 
@@ -85,7 +96,7 @@ function begin() {
   if (begun) return
   begun = true
   document.title = 'MiniPod'   // a link's page had its own
-  if (pendingPerson) startQuiet()
+  if (pendingPerson || pendingProfile || pendingShort?.profile) startQuiet()
   void loadFeed()
   if (pendingClip && !clipWaits) void openLinkClip(pendingClip)
   void openPublicLink()
@@ -151,11 +162,14 @@ export function MiniPodApp() {
     useApp.getState().setTab(t)
   }
   const chatOpen = !!useChats(s => s.open)
-  const off = !!expanded || search || newClip || (tab === 'chats' && chatOpen)
+  const covered = !!expanded || search || newClip
+  // An open chat is part of the page, so only the bar below it goes away.
+  const inChat = tab === 'chats' && chatOpen
+  const off = covered || inChat
   return (
     <div className="mp" data-style={style}>
       <BubblePaint />
-      <div style={{ position: 'absolute', inset: 0 }} aria-hidden={sheets.length > 0 || off || undefined}>
+      <div style={{ position: 'absolute', inset: 0 }} aria-hidden={sheets.length > 0 || covered || undefined}>
         {/* Kept alive, so the feed is where it was when coming back. */}
         <main style={{ position: 'absolute', inset: 0, display: tab === 'listen' ? 'block' : 'none' }}><Listen /></main>
         {tab === 'chats' && (
@@ -177,7 +191,7 @@ export function MiniPodApp() {
             </div>
           </div></header>
         )}
-        <nav className={cx('bottom', (off || (barHidden && tab === 'listen')) && 'off')} aria-label="MiniPod">
+        <nav className={cx('bottom', (off || (barHidden && tab === 'listen')) && 'off')} aria-label="MiniPod" aria-hidden={inChat || undefined}>
           <div className="glass">
             {TABS.map(t => (
               <button key={t.id} type="button" className={cx('tab', tab === t.id && 'on')} aria-current={tab === t.id ? 'page' : undefined} onClick={() => go(t.id)}>

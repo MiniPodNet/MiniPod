@@ -1,5 +1,11 @@
 import SwiftUI
 
+extension View {
+    /// Hides a big view's type, so the views around it stay shallow (see ListenView's `page`).
+    /// Not for rows inside a lazy list: it would stop them loading one by one.
+    func erased() -> AnyView { AnyView(self) }
+}
+
 struct RootView: View {
     // Passed in, not watched: the player changes every second while a clip plays and relays
     // connect and drop all the time, and nothing here shows either. Watching them redrew the
@@ -66,6 +72,7 @@ struct RootView: View {
     @ViewBuilder
     private var feed: some View {
         ListenView(feedVM: feedVM, audioPlayer: audioPlayer, relayPool: relayPool)
+            .erased()
             .mpStyle(MPStyle(rawValue: mpStyleRaw) ?? .dark)
     }
 }

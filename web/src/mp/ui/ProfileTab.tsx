@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useVerified } from '../core/nip05'
 import { BadgeCheck, Copy, Ellipsis, MessageCircle, Mic, Trash2, ChevronDown } from 'lucide-react'
+import { personShortLink } from '../core/links'
 import { clock, npubOf, shortCount, shortNpub } from '../core/nostr'
 import { sidePlayer, usePlaying } from '../core/player'
 import type { Clip } from '../core/posts'
@@ -101,7 +102,7 @@ export function ProfileTab() {
       {profile?.bio && <p className="sel" dir="auto" style={{ fontSize: 15, whiteSpace: 'pre-line', overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 4, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{profile.bio}</p>}
       <div className="row" style={{ gap: 8 }}>
         <button type="button" className="btn glass press" style={{ minHeight: 44, borderRadius: 14, fontSize: 15, boxShadow: 'none', whiteSpace: 'nowrap', padding: '0 6px', flex: '1 1 auto' }} onClick={() => openSheet({ type: 'editProfile' })}>Edit profile</button>
-        <button type="button" className="btn glass press" style={{ minHeight: 44, borderRadius: 14, fontSize: 15, boxShadow: 'none', whiteSpace: 'nowrap', padding: '0 6px', flex: '1 1 auto' }} onClick={() => openSheet({ type: 'qr', pubkey, name })}>Share</button>
+        <button type="button" className="btn glass press" style={{ minHeight: 44, borderRadius: 14, fontSize: 15, boxShadow: 'none', whiteSpace: 'nowrap', padding: '0 6px', flex: '1 1 auto' }} onClick={() => openSheet({ type: 'shareMe' })}>Share</button>
         <button type="button" className="btn glass press" style={{ minHeight: 44, borderRadius: 14, fontSize: 15, boxShadow: 'none', whiteSpace: 'nowrap', padding: '0 6px', flex: '1 1 auto' }} onClick={() => openSheet({ type: 'friends' })}>{friends ? `Friends · ${friends}` : 'Friends'}</button>
       </div>
       <ProfileCounts clips={mine.length} followers={stats?.followers ?? 0} following={stats?.following || following} />
@@ -118,11 +119,19 @@ export function ProfileTab() {
 
 // Shared with other people's profiles (Person.tsx), so the two pages always look the same.
 
-/** The @name or short key under the name; a tap copies the public key. */
+/** The @name or short key under the name. A tap copies the public key, or on your own page the link
+ *  that invites people to talk with you (your key is in Settings). */
 export function ProfileHandle({ pubkey, profile }: { pubkey: string; profile?: Profile }) {
   const verified = useVerified(profile?.nip05, pubkey)
+  const mine = useAuth(s => s.pubkey) === pubkey
+  const tap = async () => {
+    if (!mine) { toast(await copy(npubOf(pubkey)) ? 'Public key copied' : "Couldn't copy the key", 'success'); return }
+    // Some browsers only copy right after a tap: the page with the link and a Copy button then.
+    if (await copy(await personShortLink(pubkey))) toast('Invite link copied', 'success')
+    else openSheet({ type: 'shareMe' })
+  }
   return (
-    <button type="button" className="row meta press" style={{ gap: 5, minHeight: 32, maxWidth: '100%' }} aria-label={`${handleOf(profile, pubkey)}. Copy public key`} onClick={() => void copy(npubOf(pubkey)).then(() => toast('Public key copied', 'success'))}>
+    <button type="button" className="row meta press" style={{ gap: 5, minHeight: 32, maxWidth: '100%' }} aria-label={`${handleOf(profile, pubkey)}. Copy ${mine ? 'your invite link' : 'public key'}`} onClick={() => void tap()}>
       {verified && <BadgeCheck size={14} />}<span className="one">{handleOf(profile, pubkey)}</span><Copy size={12} />
     </button>
   )

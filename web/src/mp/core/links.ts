@@ -10,7 +10,8 @@ import { load, save } from './storage'
 const SITE = 'https://minipod.net'
 const API = '/api/links'
 export type LinkKind = 'c' | 'p' | 'n' | 'g'
-export interface ShortLink { kind: LinkKind; code: string; key?: string }
+/** profile: someone's page, shared by anyone (/p/<code>?profile). Without it, a /p/ link is that person's own invite. */
+export interface ShortLink { kind: LinkKind; code: string; key?: string; profile?: true }
 export interface ClipPointer { id: string; author: string; eventKind: number; relays: string[] }
 
 const text = new TextEncoder()
@@ -33,12 +34,13 @@ export function readShortLink(link: string): ShortLink | null {
     const m = /^\/([cpng])\/([0-9A-Za-z]{11})(?:\/([A-Za-z0-9_-]{22}))?\/?$/.exec(path)
     if (!m) return null
     const kind = m[1] as LinkKind
+    if (kind === 'p' && url.searchParams.has('profile')) return { kind, code: m[2], profile: true }
     if (kind === 'c' || kind === 'p') return { kind, code: m[2] }
     const key = m[3] ?? /^#([A-Za-z0-9_-]{22})/.exec(url.hash)?.[1]
     return { kind, code: m[2], key }
   } catch { return null }
 }
-export const shortURL = (l: ShortLink) => `${SITE}/${l.kind}/${l.code}${l.key ? '#' + l.key : ''}`
+export const shortURL = (l: ShortLink) => `${SITE}/${l.kind}/${l.code}${l.profile ? '?profile' : ''}${l.key ? '#' + l.key : ''}`
 
 export type LinkTrouble = 'closed' | 'broken' | 'offline'
 export class LinkError extends Error {
@@ -83,6 +85,8 @@ export function clipShortLink(p: ClipPointer): Promise<string> {
   return publicLink('c' + p.id, { kind: 'c', ...p }, long)
 }
 export const personShortLink = (pubkey: string) => publicLink('p' + pubkey, { kind: 'p', pubkey }, `${SITE}/u/${npubOf(pubkey)}`)
+/** For sharing someone else: it opens their page. Nobody is told they were invited, or that someone joined. */
+export const profileLink = async (pubkey: string) => `${await personShortLink(pubkey)}?profile`
 
 export async function openClipLink(code: string): Promise<ClipPointer> {
   const d = await read(code)

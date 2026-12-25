@@ -467,6 +467,12 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
                 signInScope.launch { privateArea.store.loadProfiles(listOf(link.pubkey)) }
                 net.minipod.android.core.nostr.AppLink.pending.value = null
             }
+            is net.minipod.android.core.nostr.AppLink.Profile -> {
+                if (feedVM.audioPlayer.isFeedPlayback) feedVM.audioPlayer.pause()
+                // Their page finds the rest.
+                person = MPPerson(link.pubkey, net.minipod.android.core.nostr.NostrName.shortNpub(link.pubkey), null)
+                net.minipod.android.core.nostr.AppLink.pending.value = null
+            }
             is net.minipod.android.core.nostr.AppLink.Short -> {
                 val short = link.link
                 // Kept until there's an account, in case MiniPod is closed before that.
@@ -475,7 +481,7 @@ private fun MPRoot(settingsVM: SettingsViewModel) {
                 val found = try {
                     when (short.kind) {
                         net.minipod.android.core.ShortLink.Kind.Clip -> net.minipod.android.core.nostr.AppLink.Clip(net.minipod.android.core.ShortLinks.openClip(short.code))
-                        net.minipod.android.core.ShortLink.Kind.Person -> net.minipod.android.core.nostr.AppLink.Person(net.minipod.android.core.ShortLinks.openPerson(short.code))
+                        net.minipod.android.core.ShortLink.Kind.Person -> net.minipod.android.core.ShortLinks.openPerson(short.code).let { if (short.profile) net.minipod.android.core.nostr.AppLink.Profile(it) else net.minipod.android.core.nostr.AppLink.Person(it) }
                         else -> net.minipod.android.core.nostr.AppLink.Invite(net.minipod.android.core.ShortLinks.open(short))
                     }
                 } catch (e: net.minipod.android.core.ShortLinks.Trouble) {

@@ -95,9 +95,7 @@ struct MPProfileView: View {
         .mpHidesBarOnScroll(barHidden)
         .refreshable { await vm.loadProfile(pubkey: pubkey, lists: false); countsToken += 1 }
         .sheet(isPresented: $showQR) {
-            QRCodeSheet(npub: npub, displayName: displayName)
-                .environmentObject(settings)
-                .environmentObject(toastStore)
+            MPShareMeView(pubkey: pubkey).environment(\.mpPalette, palette)
         }
         .sheet(item: $peopleList) { target in
             MPPeopleListView(target: target, relayPool: relayPool, feedVM: feedVM, onSignIn: {})
@@ -300,7 +298,6 @@ struct MPProfileView: View {
         }
     }
 
-    private var npub: String { (try? NIP19.encodePubkey(hexPubkey: pubkey)) ?? pubkey }
 
     private var avatar: some View {
         let shape = Circle()
@@ -487,12 +484,15 @@ struct MPProfileView: View {
 // MARK: - Profile pieces
 // Shared with other people's profiles (MPWhoView), so the two pages always look the same.
 
-/// The @name or short key under the name; a tap copies the public key.
+/// The @name or short key under the name. A tap copies the public key, or on your own page the link that
+/// invites people to talk with you (your key is in Settings).
 struct MPProfileHandle: View {
     @Environment(\.mpPalette) private var palette
     @EnvironmentObject private var toastStore: ToastStore
+    @EnvironmentObject private var keyManager: KeyManager
     let pubkey: String
     let nip05: String?
+    private var isMe: Bool { keyManager.isLoggedIn && pubkey == keyManager.publicKeyHex }
 
     /// Set once the domain in the address confirms it; anyone can type any address in their profile.
     @State private var isVerified = false
@@ -503,8 +503,16 @@ struct MPProfileHandle: View {
 
     var body: some View {
         Button {
-            UIPasteboard.general.string = (try? NIP19.encodePubkey(hexPubkey: pubkey)) ?? pubkey
-            toastStore.show("Public key copied", type: .success)
+            if isMe {
+                Task {
+                    guard let link = await ShortLinks.person(pubkey) else { toastStore.show("Couldn't copy the link", type: .error); return }
+                    UIPasteboard.general.url = link
+                    toastStore.show("Invite link copied", type: .success)
+                }
+            } else {
+                UIPasteboard.general.string = (try? NIP19.encodePubkey(hexPubkey: pubkey)) ?? pubkey
+                toastStore.show("Public key copied", type: .success)
+            }
         } label: {
             HStack(spacing: 5) {
                 if isVerified { Image(systemName: "checkmark.seal.fill").font(.system(size: 12)) }
@@ -516,7 +524,7 @@ struct MPProfileHandle: View {
             .frame(minHeight: 30)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(handle). Copy public key")
+        .accessibilityLabel("\(handle). Copy \(isMe ? "your invite link" : "public key")")
         .task(id: (nip05 ?? "") + pubkey) {
             isVerified = false
             if let nip05, !nip05.isEmpty { isVerified = await NIP05.belongs(nip05, to: pubkey) }

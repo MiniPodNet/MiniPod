@@ -1,16 +1,16 @@
 import SwiftUI
 import CoreImage.CIFilterBuiltins
 
+/// Someone else's page, as a link anyone can open.
 struct QRCodeSheet: View {
-    let npub: String
+    let pubkey: String
     let displayName: String?
-    var title = "My Nostr ID"
+    @State private var link: URL?
+    @State private var qrImage: UIImage?
 
     @EnvironmentObject private var settings: SettingsViewModel
     @EnvironmentObject private var toastStore: ToastStore
     @Environment(\.dismiss) private var dismiss
-
-    private var qrImage: UIImage { makeQRCode(npub) }
 
     var body: some View {
         NavigationStack {
@@ -22,10 +22,12 @@ struct QRCodeSheet: View {
 
                     // QR card
                     VStack(spacing: 20) {
-                        Image(uiImage: qrImage)
-                            .interpolation(.none)
-                            .resizable()
-                            .scaledToFit()
+                        Group {
+                            if let qrImage {
+                                Image(uiImage: qrImage).interpolation(.none).resizable().scaledToFit()
+                                    .accessibilityLabel("A code that opens this profile")
+                            } else { ProgressView().tint(.black) }
+                        }
                             .frame(width: 220, height: 220)
                             .padding(16)
                             .background(Color.white)
@@ -38,8 +40,8 @@ struct QRCodeSheet: View {
                                     .font(.system(size: 17, weight: .bold))
                                     .foregroundColor(settings.colors.textPrimary)
                             }
-                            Text(npub)
-                                .font(.system(size: 11, design: .monospaced))
+                            Text(link?.absoluteString.replacingOccurrences(of: "https://", with: "") ?? " ")
+                                .font(.system(size: 13))
                                 .foregroundColor(settings.colors.textSecondary)
                                 .lineLimit(2)
                                 .multilineTextAlignment(.center)
@@ -57,13 +59,14 @@ struct QRCodeSheet: View {
 
                     // Action buttons
                     HStack(spacing: 16) {
-                        actionButton(icon: "doc.on.doc", label: "Copy npub", color: settings.colors.accent) {
-                            UIPasteboard.general.string = npub
+                        actionButton(icon: "doc.on.doc", label: "Copy link", color: settings.colors.accent) {
+                            guard let link else { return }
+                            UIPasteboard.general.url = link
                             Haptics.trigger(.light)
-                            toastStore.show("npub copied", type: .success)
+                            toastStore.show("Link copied", type: .success)
                         }
 
-                        ShareLink(item: npub) {
+                        ShareLink(item: "\(displayName ?? "Someone") on MiniPod: \(link?.absoluteString ?? "")") {
                             VStack(spacing: 6) {
                                 ZStack {
                                     RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -80,11 +83,12 @@ struct QRCodeSheet: View {
                         }
                         .buttonStyle(ScaleButtonStyle())
                     }
+                    .disabled(link == nil)
 
                     Spacer()
                 }
             }
-            .navigationTitle(title)
+            .navigationTitle("Share profile")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(settings.colors.cardBg.opacity(0.9), for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -97,6 +101,10 @@ struct QRCodeSheet: View {
             }
         }
         .preferredColorScheme(settings.colorMode.colorScheme)
+        .task {
+            link = await ShortLinks.profile(pubkey)
+            qrImage = link.map { makeQRCode($0.absoluteString) }
+        }
     }
 
     private func actionButton(icon: String, label: String, color: Color, action: @escaping () -> Void) -> some View {

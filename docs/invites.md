@@ -5,7 +5,8 @@ Every link MiniPod makes is short, and made and read the same way by the iPhone,
 | link | opens | ends |
 |---|---|---|
 | `minipod.net/c/<code>` | a public clip | never |
-| `minipod.net/p/<code>` | a person | never |
+| `minipod.net/p/<code>` | a chat with the person whose link it is (their own invite) | never |
+| `minipod.net/p/<code>?profile` | that person's page, shared by anyone. Nobody is told | never |
 | `minipod.net/n/<code>#<key>` | a private voice note, for one person | when they reply, after 7 days, or when switched off |
 | `minipod.net/g/<code>#<key>` | a private group (you still have to be let in) | when switched off |
 

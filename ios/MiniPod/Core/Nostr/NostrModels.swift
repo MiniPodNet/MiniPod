@@ -254,7 +254,10 @@ enum ClipLink {
 /// A minipod.net link opened in the app: a short one, or /clip/<nevent, note or hex id> or /u/<npub>.
 enum AppLink: Equatable {
     case clip(id: String)
+    /// Their own invite: opens a chat with them.
     case person(pubkey: String)
+    /// Their page, shared by anyone.
+    case profile(pubkey: String)
     /// /c, /p, /n or /g: what it's for has to be asked for first (docs/invites.md).
     case short(ShortLink)
     /// A voice note or group from a short link, opened and checked.
@@ -278,7 +281,7 @@ enum AppLink: Equatable {
             self = .clip(id: id)
         case "u":
             guard let decoded = try? NIP19.decode(value), decoded.hrp == "npub", decoded.hex.count == 64 else { return nil }
-            self = .person(pubkey: decoded.hex)
+            self = ShortLink.isProfile(url) ? .profile(pubkey: decoded.hex) : .person(pubkey: decoded.hex)
         default:
             return nil
         }

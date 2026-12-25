@@ -152,7 +152,9 @@ struct ListenView: View {
     private static let zapAmounts = [21, 100, 500, 1_000, 5_000, 21_000]
     private static let columnWidth: CGFloat = 600
 
-    // Split in three, so the compiler can check each part in reasonable time.
+    // Split in three, so the compiler can check each part in reasonable time. The `.erased()` between
+    // the parts must stay: as one type this page is so deep that opening it ran out of a real iPhone's
+    // 1 MB main-thread stack and crashed at launch (2.1.0 build 21). Simulators have more and don't show it.
     private var page: some View {
         ZStack(alignment: .bottom) {
             palette.background.ignoresSafeArea()
@@ -161,12 +163,12 @@ struct ListenView: View {
             // it's still at the playing card (rebuilding it started the list from the top).
             ZStack {
                 // Chats (the Chats tab) share the Listen page's list and player, so it shows for them too.
-                listenTab
+                listenTab.erased()
                     .opacity(showsListenLayer ? 1 : 0)
                     .allowsHitTesting(showsListenLayer)
                     .accessibilityHidden(!showsListenLayer)
                 if !showsListenLayer {
-                    otherTab
+                    otherTab.erased()
                         .background(palette.background.ignoresSafeArea())
                         .transition(.opacity)
                 }
@@ -200,6 +202,7 @@ struct ListenView: View {
                         }
                     )
                     .id(live.id)
+                    .erased()
                     .transition(.asymmetric(
                         insertion: .move(edge: expandDirection > 0 ? .bottom : .top),
                         removal: .move(edge: expandDirection > 0 ? .top : .bottom)
@@ -258,7 +261,7 @@ struct ListenView: View {
                 .zIndex(6)
             }
 
-            if showRecord { recordPage.transition(.move(edge: .bottom).combined(with: .opacity)).zIndex(5) }
+            if showRecord { recordPage.erased().transition(.move(edge: .bottom).combined(with: .opacity)).zIndex(5) }
 
             // The cards fade out just above the bottom bar, so they never show half cut
             // behind the glass.
@@ -279,9 +282,9 @@ struct ListenView: View {
 
             VStack(spacing: 6) {
                 if !coversPage { MPHandsFreeSign() }
-                if tab == "listen", listenMode == nil { noteBannerView }
+                if tab == "listen", listenMode == nil { noteBannerView.erased() }
                 if tab == "chats", listenMode != nil, keyManager.isLoggedIn {
-                    bottomAction.padding(.horizontal, 6).padding(.bottom, 4)
+                    bottomAction.erased().padding(.horizontal, 6).padding(.bottom, 4)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
                 MPBottomBar(
@@ -307,6 +310,7 @@ struct ListenView: View {
         }
         // On iPad and other wide windows the app keeps a phone-width column in the middle, so the
         // cassette and buttons don't stretch across the screen. Phones are narrower than this.
+        .erased()
         .frame(maxWidth: Self.columnWidth)
         .frame(maxWidth: .infinity)
         .background(palette.background.ignoresSafeArea())
@@ -364,7 +368,7 @@ struct ListenView: View {
     }
 
     private var watched: some View {
-        page
+        page.erased()
         .onChange(of: keyManager.publicKeyHex) { _, _ in showNotifications = false; banneredIds = []; noteBanner = nil }
         .onChange(of: friendsKey) { _, _ in
             privateChats.friendsAndFollows = contactList.followedPubkeys.union(friendList.friends)
@@ -381,6 +385,7 @@ struct ListenView: View {
             if banneredIds.isEmpty { banneredIds = Set(messages.map(\.id)); if !messages.isEmpty { banneredIds.insert("") } }
             else { announceNewNote() }
         }
+        .erased()
         // An alert arrived while MiniPod is open: check now instead of waiting for the next round.
         .onReceive(draftStore.$posting) { (draft: DraftPost?) in startPosting(draft) }
         .onReceive(NotificationCenter.default.publisher(for: PushNotifications.newNote)) { _ in
@@ -389,6 +394,7 @@ struct ListenView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             Task { if let signer = try? keyManager.makePrivateSigner() { await privateChats.refresh(signer: signer) } }
         }
+        .erased()
         // A minipod.net clip or invite link was opened (a tapped link, or the Safari banner).
         .onOpenURL { url in
             guard let link = AppLink(url: url) else { return }
@@ -409,6 +415,7 @@ struct ListenView: View {
         } message: {
             Text(MPPushText.footnote + " You can change this in Settings.")
         }
+        .erased()
         // After signing out there's no profile to show, so go back to listening.
         .onChange(of: keyManager.isLoggedIn) { _, loggedIn in if !loggedIn, tab == "profile" { tab = "listen" } }
         .onChange(of: feedVM.currentPost?.id) { _, newId in
@@ -420,6 +427,7 @@ struct ListenView: View {
             }
             lastCurrentId = newId
         }
+        .erased()
         .background(MPPlayerWatcher(audioPlayer: audioPlayer, onHeard: {
             // Heard once most of it has played.
             if audioPlayer.isFeedPlayback, let post = feedVM.currentPost {
@@ -433,6 +441,7 @@ struct ListenView: View {
         .background(MPPlayerWatcher(audioPlayer: replyPlayer, onHeard: {}, onPlaying: {
             if audioPlayer.state == .playing { audioPlayer.pause() }
         }))
+        .erased()
         .onChange(of: feedVM.actionError) { _, message in
             guard let message else { return }
             toastStore.show(message, type: .error)
@@ -463,7 +472,7 @@ struct ListenView: View {
     }
 
     var body: some View {
-        watched
+        watched.erased()
         .confirmationDialog(
             "Zap \(zapPost?.username ?? "")",
             isPresented: Binding(get: { zapPost != nil }, set: { if !$0 { zapPost = nil } }),
@@ -504,6 +513,7 @@ struct ListenView: View {
                  ? "Zaps in chats are paid from a connected wallet. Connect one in Settings."
                  : "Paid straight to them from your wallet. Only this chat sees the zap.")
         }
+        .erased()
         .alert("Delete this clip?", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }), presenting: deleteTarget) { message in
             Button("Delete", role: .destructive) { deleteOwnClip(message) }
             Button("Cancel", role: .cancel) {}
@@ -525,6 +535,7 @@ struct ListenView: View {
         } message: { _ in
             Text("You won't hear their clips anymore.")
         }
+        .erased()
         .sheet(item: $reportTarget) { target in
             MPReportSheet(target: target, relayPool: relayPool) {
                 guard let id = target.eventId else { return }
@@ -546,6 +557,7 @@ struct ListenView: View {
                 .environmentObject(toastStore)
                 .onAppear { audioPlayer.pause() }
         }
+        .erased()
         .sheet(isPresented: $showNewPrivate, onDismiss: dropNoteForNewChat) {
             MPNewPrivateNoteView(store: privateChats, follows: contactList.followedPubkeys, blocked: blockList.blockedPubkeys) { peer in
                 if let note = noteForNewChat { noteForNewChat = nil; send(note, to: .peer(peer)) } else { openPrivateChat(peer) }
@@ -569,6 +581,7 @@ struct ListenView: View {
                     if sentFromSheet != note.id && noteForNewChat?.id != note.id { try? FileManager.default.removeItem(at: note.url) }
                 }
         }
+        .erased()
         .sheet(isPresented: $showFriends) {
             MPFriendsView(list: friendList, store: privateChats, follows: contactList.followedPubkeys,
                           blocked: blockList.blockedPubkeys)
@@ -581,6 +594,7 @@ struct ListenView: View {
             }
             .environment(\.mpPalette, palette)
         }
+        .erased()
         .sheet(item: $groupInfo) { ref in
             MPGroupInfoView(store: privateChats, groupId: ref.id, follows: contactList.followedPubkeys,
                             blocked: blockList.blockedPubkeys, makeSigner: { try keyManager.makePrivateSigner() }, onShare: shareEarlierNotes) {
@@ -597,6 +611,7 @@ struct ListenView: View {
             .environment(\.mpPalette, palette)
             .onAppear { audioPlayer.pause(); replyPlayer.pause() }
         }
+        .erased()
         .sheet(item: $replyRecordPost) { post in
             MPReplyRecordView(post: post, relayPool: relayPool, keyManager: keyManager) {
                 Task { await threads.loader(for: post, relayPool: relayPool).load() }
@@ -626,6 +641,7 @@ struct ListenView: View {
             .environmentObject(toastStore)
             .environment(\.mpPalette, palette)
         }
+        .erased()
         .sheet(isPresented: $showSettings) {
             MPSettingsView()
                 .environmentObject(keyManager)
@@ -640,6 +656,7 @@ struct ListenView: View {
             MPNotificationsView(pubkey: keyManager.publicKeyHex, relayPool: relayPool, notifications: notifications)
                 .environment(\.mpPalette, palette)
         }
+        .erased()
         .sheet(item: $editRequest) { request in
             MPEditProfileView(currentProfile: request.profile, onSaved: { values in request.onSaved(values) })
                 .environmentObject(keyManager)
@@ -655,6 +672,7 @@ struct ListenView: View {
         } message: { _ in
             Text("They'll see they came from you.")
         }
+        .erased()
         .sheet(item: $linkInvite) { item in
             MPLinkInviteView(store: privateChats, link: item.link, signedIn: keyManager.isLoggedIn,
                              onReply: { linkInvite = nil; act(on: item.link) },
@@ -669,6 +687,7 @@ struct ListenView: View {
                 .onAppear { if keyManager.isLoggedIn { privateChats.openInvite(item.link) } }
         }
         .sheet(isPresented: $showShareMe) { MPShareMeView(pubkey: keyManager.publicKeyHex).environment(\.mpPalette, palette) }
+        .erased()
         .sheet(isPresented: $askInvite, onDismiss: finishInviteQuestion) {
             MPInvitePasteView { pastedLink = $0 }
                 .environment(\.mpPalette, palette)
@@ -1056,11 +1075,11 @@ struct ListenView: View {
     /// rather than resizing it: a list that changes size mid-drag drops the drag.
     private var listenTab: some View {
         ZStack(alignment: .top) {
-            feedList
+            feedList.erased()
                 .opacity(showsChatsList ? 0 : 1)
                 .allowsHitTesting(!showsChatsList)
                 .accessibilityHidden(showsChatsList)
-            if showsChatsList { chatsPage }
+            if showsChatsList { chatsPage.erased() }
             VStack(spacing: 0) {
                 if !inConversation { filterRow }
                 if inConversation {
@@ -1690,6 +1709,10 @@ struct ListenView: View {
                 feedVM.goQuiet()
                 signIn {}
             }
+        case .profile(let pubkey):
+            feedVM.goQuiet()
+            // Another sheet may just be closing.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { profilePost = personPost(pubkey) }
         case .short(let short):
             // Kept until there's an account, in case MiniPod is closed before that.
             if short.isPrivate { InviteBook.pending = short.url }
@@ -1698,7 +1721,9 @@ struct ListenView: View {
                 do {
                     switch short.kind {
                     case .clip: openLink(.clip(id: try await ShortLinks.openClip(short.code)))
-                    case .person: openLink(.person(pubkey: try await ShortLinks.openPerson(short.code)))
+                    case .person:
+                        let pubkey = try await ShortLinks.openPerson(short.code)
+                        openLink(short.profile ? .profile(pubkey: pubkey) : .person(pubkey: pubkey))
                     case .note, .group: openLink(.invite(try await ShortLinks.open(short)))
                     }
                 } catch {
@@ -2918,6 +2943,16 @@ struct ListenView: View {
         if diff < 3600 { return "\(max(1, Int(diff / 60)))m" }
         if diff < 86400 { return "\(Int(diff / 3600))h" }
         return "\(Int(diff / 86400))d"
+    }
+
+    /// Someone known only by their key: their page finds the rest.
+    private func personPost(_ pubkey: String) -> AudioPost {
+        AudioPost(
+            id: "profile-" + pubkey, pubkey: pubkey, username: NostrName.shortNpub(pubkey), avatarUrl: nil,
+            avatarPattern: String(pubkey.prefix(6)), title: "", description: "", tags: [], audioUrl: "", duration: 0, waveformData: [], timestamp: 0,
+            likes: 0, zaps: 0, reposts: 0, commentsCount: 0, saves: nil,
+            isLiked: false, isBookmarked: false, isZapped: false, isReposted: false, lightningAddress: nil, replyToId: nil, nostrEvent: nil
+        )
     }
 
     private func privatePost(_ message: NIP17.Message) -> AudioPost {

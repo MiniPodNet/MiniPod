@@ -104,7 +104,7 @@ struct InviteLink: Equatable {
 
 // MARK: - Short links
 
-/// minipod.net/c/… clip, /p/… person, /n/…#key voice note, /g/…#key group. For the private ones the
+/// minipod.net/c/… clip, /p/… person (?profile: their page, shared by anyone, not their own invite), /n/…#key voice note, /g/…#key group. For the private ones the
 /// website only keeps a locked copy: the key is after the #, which is never sent anywhere. Each is
 /// signed by whoever made it, and that's checked here, not only by the website.
 struct ShortLink: Equatable {
@@ -112,9 +112,14 @@ struct ShortLink: Equatable {
     let kind: Kind
     let code: String
     var key: String?
+    var profile = false
 
     var isPrivate: Bool { kind == .note || kind == .group }
-    var url: URL { URL(string: "https://minipod.net/\(kind.rawValue)/\(code)" + (key.map { "#" + $0 } ?? ""))! }
+    var url: URL { URL(string: "https://minipod.net/\(kind.rawValue)/\(code)" + (profile ? "?profile" : "") + (key.map { "#" + $0 } ?? ""))! }
+
+    static func isProfile(_ url: URL) -> Bool {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains { $0.name == "profile" } == true
+    }
 
     init(kind: Kind, code: String, key: String? = nil) { self.kind = kind; self.code = code; self.key = key }
 
@@ -127,6 +132,7 @@ struct ShortLink: Equatable {
               parts[1].range(of: "^[0-9A-Za-z]{11}$", options: .regularExpression) != nil else { return nil }
         self.kind = kind
         code = parts[1]
+        profile = kind == .person && Self.isProfile(url)
         guard kind == .note || kind == .group else { return }
         let found = parts.count == 3 ? parts[2] : String((url.fragment ?? "").prefix(22))
         key = found.range(of: "^[A-Za-z0-9_-]{22}$", options: .regularExpression) != nil ? found : nil
@@ -207,6 +213,11 @@ enum ShortLinks {
     static func person(_ pubkey: String) async -> URL? {
         let long = (try? NIP19.encodePubkey(hexPubkey: pubkey)).flatMap { URL(string: "https://minipod.net/u/" + $0) }
         return await link(.person, pubkey, body: ["kind": "p", "pubkey": pubkey], long: long)
+    }
+
+    /// For sharing someone else: it opens their page. Nobody is told they were invited, or that someone joined.
+    static func profile(_ pubkey: String) async -> URL? {
+        await person(pubkey).flatMap { URL(string: $0.absoluteString + "?profile") }
     }
 
     private static func hex64(_ value: Any?) -> String? {

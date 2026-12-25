@@ -175,12 +175,17 @@ struct MPSignInView: View {
 
     @ViewBuilder
     private var createForm: some View {
-        TextField("", text: $name, prompt: Text("Your name (optional)").foregroundColor(palette.secondaryText))
+        TextField("", text: $name, prompt: Text(invitedBy == nil ? "Your name (optional)" : "Your name").foregroundColor(palette.secondaryText))
             .textContentType(.nickname).submitLabel(.done)
             .font(.system(size: 17)).foregroundColor(palette.text)
             .modifier(MPFieldStyle())
-            .accessibilityLabel("Your name, optional")
+            .accessibilityLabel(invitedBy == nil ? "Your name, optional" : "Your name")
             .onChange(of: name) { if $0.count > 40 { name = String($0.prefix(40)) } }
+        if invitedBy != nil {
+            Text("So \(inviterName ?? "they") can see it’s you. Your name is public.")
+                .font(.system(size: 13)).foregroundColor(palette.secondaryText)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
+        }
         Toggle(isOn: $backUp) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Keep a copy in iCloud Keychain").font(.system(size: 15, weight: .medium)).foregroundColor(palette.text)
@@ -204,7 +209,11 @@ struct MPSignInView: View {
             .padding(.horizontal, 4)
             .padding(.vertical, 2)
         }
-        primary(invitedBy == nil ? "Create account" : "Start talking") { create() }
+        primary(invitedBy == nil ? "Create account" : "Start talking", enabled: invitedBy == nil || !trimmedName.isEmpty) { create() }
+        if invitedBy != nil && trimmedName.isEmpty {
+            Button("Skip, join without a name") { create() }
+                .font(.system(size: 16)).foregroundColor(palette.text).frame(minHeight: 44).buttonStyle(.plain)
+        }
     }
 
     // MARK: Sign in

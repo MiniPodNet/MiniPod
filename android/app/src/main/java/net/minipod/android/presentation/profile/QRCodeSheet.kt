@@ -23,6 +23,8 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,7 +36,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -48,17 +49,18 @@ import net.minipod.android.ui.theme.LocalAppColors
 import net.minipod.android.ui.theme.LocalColorMode
 
 /**
- * "My Nostr ID" QR sheet. Ported from iOS `QRCodeSheet.swift`.
+ * Someone else's page, as a link anyone can open. Mirrors iOS `QRCodeSheet.swift`.
  */
 @Composable
-fun QRCodeSheet(npub: String, displayName: String?, title: String = "My Nostr ID", onDismiss: () -> Unit) {
+fun QRCodeSheet(pubkey: String, displayName: String?, onDismiss: () -> Unit) {
     val colors = LocalAppColors.current
     val isDark = LocalColorMode.current == ColorMode.Dark
     val toasts = LocalToastStore.current
     val haptics = rememberHaptics()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
-    val qr = remember(npub) { QrCode.encode(npub) }
+    val link by produceState<String?>(null, pubkey) { value = net.minipod.android.core.ShortLinks.profile(pubkey) }
+    val qr = remember(link) { link?.let { QrCode.encode(it) } }
 
     Box(
         modifier = Modifier
@@ -73,7 +75,7 @@ fun QRCodeSheet(npub: String, displayName: String?, title: String = "My Nostr ID
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text(title, color = colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Text("Share profile", color = colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             Text(
                 "Done",
                 color = colors.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
@@ -110,7 +112,7 @@ fun QRCodeSheet(npub: String, displayName: String?, title: String = "My Nostr ID
                     if (qr != null) {
                         Image(
                             bitmap = qr,
-                            contentDescription = "Nostr QR code",
+                            contentDescription = "A code that opens this profile",
                             filterQuality = FilterQuality.None,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.size(220.dp)
@@ -125,10 +127,9 @@ fun QRCodeSheet(npub: String, displayName: String?, title: String = "My Nostr ID
                         Text(displayName, color = colors.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                     }
                     Text(
-                        npub,
+                        link?.removePrefix("https://") ?: " ",
                         color = colors.textSecondary,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp,
                         textAlign = TextAlign.Center,
                         maxLines = 2,
                         modifier = Modifier.padding(horizontal = 24.dp)
@@ -139,18 +140,20 @@ fun QRCodeSheet(npub: String, displayName: String?, title: String = "My Nostr ID
             Spacer(Modifier.height(32.dp))
 
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                QrAction(icon = Icons.Filled.ContentCopy, label = "Copy npub", accent = colors.accent) {
-                    clipboard.setText(AnnotatedString(npub))
+                QrAction(icon = Icons.Filled.ContentCopy, label = "Copy link", accent = colors.accent) {
+                    val url = link ?: return@QrAction
+                    clipboard.setText(AnnotatedString(url))
                     haptics.light()
-                    toasts.show("npub copied", ToastType.Success)
+                    toasts.show("Link copied", ToastType.Success)
                 }
                 QrAction(icon = Icons.Filled.Share, label = "Share", accent = colors.accent) {
+                    val url = link ?: return@QrAction
                     haptics.light()
                     val intent = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, npub)
+                        putExtra(Intent.EXTRA_TEXT, "${displayName ?: "Someone"} on MiniPod: $url")
                     }
-                    context.startActivity(Intent.createChooser(intent, "Share Nostr ID"))
+                    context.startActivity(Intent.createChooser(intent, "Share profile"))
                 }
             }
         }

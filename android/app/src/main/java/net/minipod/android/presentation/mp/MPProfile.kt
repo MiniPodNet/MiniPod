@@ -78,7 +78,6 @@ import net.minipod.android.presentation.components.ToastType
 import net.minipod.android.presentation.feed.FeedViewModel
 import net.minipod.android.presentation.profile.ProfileSection
 import net.minipod.android.presentation.profile.ProfileViewModel
-import net.minipod.android.presentation.profile.QRCodeSheet
 import org.koin.androidx.compose.koinViewModel
 import org.koin.compose.koinInject
 import java.text.DateFormat
@@ -378,8 +377,7 @@ fun MPProfileOverlays(state: MPProfileState, onReplies: (AudioPost) -> Unit, onR
         })
     }
     MPSheet(true.takeIf { state.showQr }, { state.showQr = false }) {
-        val npub = remember(me) { runCatching { Nip19.encodeNpub(me) }.getOrDefault(me) }
-        QRCodeSheet(npub, state.profile?.displayNameOrName) { state.showQr = false }
+        MPShareMePage(me) { state.showQr = false }
     }
     MPSheet(true.takeIf { state.showAccounts }, { state.showAccounts = false }) {
         MPAccountsSheet(onDone = { state.showAccounts = false }, onAdd = {
@@ -458,13 +456,17 @@ fun MPAccountsSheet(onDone: () -> Unit, onAdd: () -> Unit) {
 
 // Shared with other people's profiles (MPWhoPage), so the two pages always look the same.
 
-/** The @name or short key under the name; a tap copies the public key. */
+/** The @name or short key under the name. A tap copies the public key, or on your own page the link that
+ *  invites people to talk with you (your key is in Settings). */
 @Composable
 internal fun MPProfileHandle(pubkey: String, nip05: String?) {
     val palette = LocalMPPalette.current
     val context = LocalContext.current
     val toasts = LocalToastStore.current
     val npub = remember(pubkey) { runCatching { Nip19.encodeNpub(pubkey) }.getOrDefault(pubkey) }
+    val keyManager: net.minipod.android.core.auth.KeyManager = koinInject()
+    val mine = keyManager.publicKeyHex.collectAsState().value == pubkey
+    val scope = rememberCoroutineScope()
     val address = nip05?.takeIf { it.isNotBlank() }
     val handle = address?.let { "@" + it.replace("_@", "") } ?: NostrName.shortNpub(pubkey)
     // Shown once the domain in the address confirms it; anyone can type any address in their profile.
@@ -474,7 +476,10 @@ internal fun MPProfileHandle(pubkey: String, nip05: String?) {
         if (address != null) value = net.minipod.android.core.nostr.nips.Nip05.belongs(address, pubkey, client)
     }
     Row(
-        Modifier.heightIn(min = 30.dp).mpTap(label = "$handle. Copy public key") { mpCopy(context, npub); toasts.show("Public key copied", ToastType.Success) },
+        Modifier.heightIn(min = 30.dp).mpTap(label = "$handle. Copy ${if (mine) "your invite link" else "public key"}") {
+            if (mine) scope.launch { mpCopy(context, net.minipod.android.core.ShortLinks.person(pubkey)); toasts.show("Invite link copied", ToastType.Success) }
+            else { mpCopy(context, npub); toasts.show("Public key copied", ToastType.Success) }
+        },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         if (verified) Icon(Icons.Filled.Verified, null, tint = palette.secondaryText, modifier = Modifier.size(15.dp))

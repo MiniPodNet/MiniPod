@@ -27,6 +27,11 @@ class ShortLinkTest {
         assertEquals(ShortLink(Kind.Person, "XbcXMhTjrWz"), ShortLink.parse("https://www.minipod.net/p/XbcXMhTjrWz/?utm_source=x"))
         assertEquals(ShortLink(Kind.Note, "w3bmILChtia", key), ShortLink.parse("https://minipod.net/n/w3bmILChtia#$key"))
         assertEquals(ShortLink(Kind.Group, "w3bmILChtia", key), ShortLink.parse("minipod://g/w3bmILChtia/$key"))
+        // Someone's page, shared by anyone: not an invite from them.
+        val page = ShortLink(Kind.Person, "XbcXMhTjrWz", profile = true)
+        for (text in listOf("https://minipod.net/p/XbcXMhTjrWz?profile", "https://minipod.net/p/XbcXMhTjrWz?utm_source=x&profile=", "minipod://p/XbcXMhTjrWz?profile")) assertEquals(page, ShortLink.parse(text))
+        assertEquals(page, ShortLink.parse(page.url))
+        assertEquals(ShortLink(Kind.Person, "XbcXMhTjrWz"), ShortLink.parse("https://minipod.net/p/XbcXMhTjrWz?x=profile"))
         // The key was lost on the way: still the link, so the person is told it's incomplete.
         assertEquals(ShortLink(Kind.Note, "w3bmILChtia"), ShortLink.parse("https://minipod.net/n/w3bmILChtia"))
         assertEquals(ShortLink(Kind.Note, "w3bmILChtia"), ShortLink.parse("https://minipod.net/n/w3bmILChtia#short"))
